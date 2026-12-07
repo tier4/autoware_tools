@@ -100,7 +100,12 @@ QList<QCommandLineOption> make_object_filter_options()
       "publish only objects of these comma-separated classes (e.g., 'car,pedestrian')", "classes"),
     QCommandLineOption(
       QStringList() << "filter-invert",
-      "remove the objects matching the filter options instead of keeping them")};
+      "remove the objects matching the filter options instead of keeping them"),
+    QCommandLineOption(
+      QStringList() << "ignored-objects",
+      "never publish objects whose UUID hex string starts with one of these comma-separated "
+      "prefixes (e.g., '99b5,77b6')",
+      "prefixes")};
 }
 
 QStringList split_numbers(const QString & value)
@@ -172,6 +177,32 @@ bool parse_filter_class(
   return true;
 }
 
+bool parse_ignored_objects(
+  const QString & value, autoware::planning_debug_tools::utils::ObjectFilterParam & filter)
+{
+  const auto is_hex = [](const QChar c) {
+    const char ch = c.toLatin1();
+    return ('0' <= ch && ch <= '9') || ('a' <= ch && ch <= 'f');
+  };
+  for (const auto & prefix : value.split(',', Qt::SkipEmptyParts)) {
+    const QString normalized = prefix.trimmed().toLower().remove('-');
+    if (
+      normalized.isEmpty() || normalized.size() > 32 ||
+      !std::all_of(normalized.begin(), normalized.end(), is_hex)) {
+      std::cerr << "Error: invalid UUID prefix for --ignored-objects: " << prefix.toStdString()
+                << std::endl;
+      return false;
+    }
+    filter.ignored_object_ids.push_back(normalized.toStdString());
+  }
+  if (filter.ignored_object_ids.empty()) {
+    std::cerr << "Error: --ignored-objects must be <prefix,...> with at least one prefix"
+              << std::endl;
+    return false;
+  }
+  return true;
+}
+
 bool parse_object_filter_options(
   const QCommandLineParser & parser,
   autoware::planning_debug_tools::utils::ObjectFilterParam & filter)
@@ -188,7 +219,9 @@ bool parse_object_filter_options(
          (!parser.isSet("filter-angle") ||
           parse_filter_angle(parser.value("filter-angle"), filter)) &&
          (!parser.isSet("filter-class") ||
-          parse_filter_class(parser.value("filter-class"), filter));
+          parse_filter_class(parser.value("filter-class"), filter)) &&
+         (!parser.isSet("ignored-objects") ||
+          parse_ignored_objects(parser.value("ignored-objects"), filter));
 }
 
 #endif  // PERCEPTION_REPLAYER__HELP_UTILS_HPP_

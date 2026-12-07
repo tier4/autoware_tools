@@ -35,6 +35,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -196,6 +197,7 @@ struct ObjectFilterParam
   double max_angle{M_PI};
   std::vector<uint8_t> classes;  // empty means all classes
   bool invert{false};
+  std::vector<std::string> ignored_object_ids;  // lowercase UUID hex prefixes, never published
 };
 
 // check if the object matches the filter around the ego pose
@@ -251,6 +253,38 @@ void filter_objects(
 
   auto & objects = objects_msg.objects;
   objects.erase(std::remove_if(objects.begin(), objects.end(), is_removed), objects.end());
+}
+
+// convert the UUID to a lowercase hex string (e.g., "99b5...")
+inline std::string to_hex_string(const UUID & uuid)
+{
+  constexpr char hex_chars[] = "0123456789abcdef";
+  std::string hex;
+  hex.reserve(uuid.uuid.size() * 2);
+  for (const auto byte : uuid.uuid) {
+    hex.push_back(hex_chars[byte >> 4]);
+    hex.push_back(hex_chars[byte & 0x0F]);
+  }
+  return hex;
+}
+
+// remove the objects whose UUID hex string starts with one of the ignored prefixes
+template <typename ObjectsT>
+void remove_ignored_objects(
+  const std::vector<std::string> & ignored_object_ids, ObjectsT & objects_msg)
+{
+  if (ignored_object_ids.empty()) {
+    return;
+  }
+  const auto is_ignored = [&](const auto & object) {
+    const std::string id = to_hex_string(object.object_id);
+    return std::any_of(
+      ignored_object_ids.begin(), ignored_object_ids.end(),
+      [&](const std::string & prefix) { return id.rfind(prefix, 0) == 0; });
+  };
+
+  auto & objects = objects_msg.objects;
+  objects.erase(std::remove_if(objects.begin(), objects.end(), is_ignored), objects.end());
 }
 
 }  // namespace autoware::planning_debug_tools::utils
