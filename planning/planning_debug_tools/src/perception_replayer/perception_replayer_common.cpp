@@ -330,6 +330,7 @@ void PerceptionReplayerCommon::publish_topics_at_timestamp(
     const auto objects_msg = utils::find_message_by_timestamp(data, bag_timestamp);
     if (objects_msg.has_value()) {
       auto msg = objects_msg.value();
+      utils::remove_ignored_objects(param_.object_filter.ignored_object_ids, msg);
       if (param_.object_filter.enabled) {
         utils::filter_objects(recorded_ego_odom.pose.pose, param_.object_filter, msg);
       }

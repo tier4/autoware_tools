@@ -248,6 +248,7 @@ This design results in the following behavior:
 - `--filter-angle`: Publish only objects within this angle range in degrees in the recorded ego frame. Accepts `<min>,<max>` in [-180, 180], where 0 is front and counterclockwise is positive. If `min > max`, the range wraps through the rear (e.g., `135,-135` is the rear 90 degrees)
 - `--filter-class`: Publish only objects of these comma-separated classes (`unknown`, `car`, `truck`, `bus`, `trailer`, `motorcycle`, `bicycle`, `pedestrian`, case-insensitive). The class with the highest probability is used
 - `--filter-invert`: Remove the objects matching the filter options instead of keeping them
+- `--ignored-objects`: Never publish objects whose UUID hex string starts with one of these comma-separated prefixes (e.g., `99b5,77b6`). Case-insensitive and hyphens are ignored. Applied independently of the `--filter-*` options, including `--filter-invert`
 - `-v`, `--verbose`: Output debug data
 - `-h`, `--help`: Show help message
 
@@ -339,7 +340,7 @@ The following topics are published during replay:
 - `-t`, `--tracked-object`: Publish tracked objects
 - `--replay-route`: Replay route and route state topics from rosbag data with transient_local QoS (only publishes when the message changes)
 - `-f`, `--rosbag-format`: Specify rosbag data format (default: "db3")
-- `--filter-radius`, `--filter-angle`, `--filter-class`, `--filter-invert`: Filter the published objects (same as [Perception reproducer](#available-options))
+- `--filter-radius`, `--filter-angle`, `--filter-class`, `--filter-invert`, `--ignored-objects`: Filter the published objects (same as [Perception reproducer](#available-options))
 - `-v`, `--verbose`: Output debug data
 - `-h`, `--help`: Show help message
 
