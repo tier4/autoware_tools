@@ -1,0 +1,142 @@
+// Copyright 2026 TIER IV, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#ifndef LINE_GRAPH_OVERLAY_DISPLAY_HPP_
+#define LINE_GRAPH_OVERLAY_DISPLAY_HPP_
+
+#ifndef Q_MOC_RUN
+#include "message_field_reader.hpp"
+
+#include <rclcpp/rclcpp.hpp>
+#include <rviz_2d_overlay_plugins/overlay_utils.hpp>
+#include <rviz_common/display.hpp>
+#include <rviz_common/properties/bool_property.hpp>
+#include <rviz_common/properties/color_property.hpp>
+#include <rviz_common/properties/editable_enum_property.hpp>
+#include <rviz_common/properties/enum_property.hpp>
+#include <rviz_common/properties/float_property.hpp>
+#include <rviz_common/properties/int_property.hpp>
+#include <rviz_common/properties/string_property.hpp>
+#endif
+
+#include <chrono>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace autoware::line_graph_overlay_rviz_plugin
+{
+
+/// @brief Overlays a scrolling line graph of numeric topic fields on the RViz 3D view.
+///
+/// Each series plots one field of one topic against ROS time. Topics of any message type can be
+/// used because the fields are read through MessageFieldReader.
+class LineGraphOverlayDisplay : public rviz_common::Display
+{
+  Q_OBJECT
+
+public:
+  LineGraphOverlayDisplay();
+  ~LineGraphOverlayDisplay() override;
+
+  /// @brief Creates the series properties stored in `config` before the base class loads them.
+  void load(const rviz_common::Config & config) override;
+  void update(float wall_dt, float ros_dt) override;
+  void reset() override;
+
+protected:
+  void onInitialize() override;
+  void onEnable() override;
+  void onDisable() override;
+
+private Q_SLOTS:
+  void updateOverlayGeometry();
+  void updateYRangeMode();
+  void updateSeriesCount();
+  /// @brief Applies the Topic and Field properties of every series (idempotent).
+  void updateSeriesSources();
+  void fillTopicOptions(rviz_common::properties::EditableEnumProperty * property);
+  void fillFieldOptions(rviz_common::properties::EditableEnumProperty * property);
+
+private:
+  struct Sample
+  {
+    double time;   // ROS time of reception [s]
+    double value;  // NaN if the message did not contain a number at the field
+  };
+
+  struct Series
+  {
+    // Properties, owned by the property tree through `group`.
+    rviz_common::properties::Property * group{nullptr};
+    rviz_common::properties::EditableEnumProperty * topic{nullptr};
+    rviz_common::properties::EditableEnumProperty * field{nullptr};
+    rviz_common::properties::StringProperty * label{nullptr};
+    rviz_common::properties::FloatProperty * scale{nullptr};
+    rviz_common::properties::ColorProperty * color{nullptr};
+
+    // Subscription state, only touched from the GUI thread.
+    std::string topic_name;   // topic the state below refers to
+    std::string failed_type;  // message type whose type support could not be loaded
+    std::string error;
+    std::shared_ptr<MessageFieldReader> reader;
+    rclcpp::GenericSubscription::SharedPtr subscription;
+
+    // Shared with the subscription callback.
+    std::mutex mutex;
+    std::string field_text;  // text `path` was parsed from
+    std::optional<FieldPath> path;
+    std::deque<Sample> samples;
+    bool is_message_received{false};
+    bool last_value_valid{false};
+    // Numeric fields seen on the topic so far. Some fields only exist in some messages, e.g. a
+    // metric that is published only while it applies.
+    std::set<std::string> known_fields;
+    std::chrono::steady_clock::time_point last_field_scan_time{};
+    std::string callback_error;
+  };
+
+  std::shared_ptr<Series> createSeries(std::size_t index);
+  /// @brief Subscribes if the topic is currently advertised; otherwise it is retried in update().
+  void subscribe(const std::shared_ptr<Series> & series);
+  void unsubscribe(Series & series);
+  void updateStatus(Series & series, std::size_t index);
+
+  rclcpp::Node::SharedPtr node_;
+  rviz_2d_overlay_plugins::OverlayObject::SharedPtr overlay_;
+  std::vector<std::shared_ptr<Series>> series_;
+  std::chrono::steady_clock::time_point last_maintenance_time_{};
+
+  rviz_common::properties::EnumProperty * anchor_property_;
+  rviz_common::properties::IntProperty * offset_x_property_;
+  rviz_common::properties::IntProperty * offset_y_property_;
+  rviz_common::properties::IntProperty * width_property_;
+  rviz_common::properties::IntProperty * height_property_;
+  rviz_common::properties::FloatProperty * time_window_property_;
+  rviz_common::properties::FloatProperty * background_alpha_property_;
+  rviz_common::properties::FloatProperty * line_width_property_;
+  rviz_common::properties::IntProperty * font_size_property_;
+  rviz_common::properties::BoolProperty * auto_y_range_property_;
+  rviz_common::properties::FloatProperty * y_min_property_;
+  rviz_common::properties::FloatProperty * y_max_property_;
+  rviz_common::properties::IntProperty * series_count_property_;
+};
+
+}  // namespace autoware::line_graph_overlay_rviz_plugin
+
+#endif  // LINE_GRAPH_OVERLAY_DISPLAY_HPP_
