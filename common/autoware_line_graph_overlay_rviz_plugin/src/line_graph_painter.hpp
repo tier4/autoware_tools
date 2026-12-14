@@ -1,0 +1,62 @@
+// Copyright 2026 TIER IV, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#ifndef LINE_GRAPH_PAINTER_HPP_
+#define LINE_GRAPH_PAINTER_HPP_
+
+#include <QColor>
+#include <QPainter>
+#include <QPointF>
+#include <QRectF>
+#include <QString>
+
+#include <vector>
+
+namespace autoware::line_graph_overlay_rviz_plugin
+{
+
+struct GraphSeries
+{
+  QString label;
+  QColor color;
+  /// x: seconds relative to the right edge of the graph (0 is "now", negative is the past),
+  /// y: value. Points must be ordered by x. A non-finite y breaks the line at that point.
+  std::vector<QPointF> points;
+};
+
+struct GraphStyle
+{
+  /// Length of the time axis in seconds.
+  double time_window{20.0};
+  /// Opacity of the dark backdrop; 0 draws only the lines, axes and labels.
+  double background_alpha{0.3};
+  double line_width{2.0};
+  int font_size{12};
+  /// If true the value axis follows the visible data, otherwise [y_min, y_max] is used.
+  bool auto_y_range{true};
+  double y_min{0.0};
+  double y_max{1.0};
+};
+
+/// @brief Draws a scrolling line graph into `rect`.
+///
+/// This only depends on QPainter, so the same graph can be drawn on an RViz overlay texture or in
+/// the paintEvent of a QWidget.
+void drawLineGraph(
+  QPainter & painter, const QRectF & rect, const std::vector<GraphSeries> & series,
+  const GraphStyle & style);
+
+}  // namespace autoware::line_graph_overlay_rviz_plugin
+
+#endif  // LINE_GRAPH_PAINTER_HPP_
