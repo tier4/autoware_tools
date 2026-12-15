@@ -87,6 +87,7 @@ private:
   {
     rviz_common::properties::BoolProperty * enabled{nullptr};
     rviz_common::properties::FloatProperty * level{nullptr};
+    rviz_common::properties::EnumProperty * axis{nullptr};
     rviz_common::properties::StringProperty * label{nullptr};
     rviz_common::properties::ColorProperty * color{nullptr};
   };
@@ -97,6 +98,7 @@ private:
     rviz_common::properties::Property * group{nullptr};
     rviz_common::properties::EditableEnumProperty * topic{nullptr};
     rviz_common::properties::EditableEnumProperty * field{nullptr};
+    rviz_common::properties::EnumProperty * axis{nullptr};
     rviz_common::properties::StringProperty * label{nullptr};
     rviz_common::properties::FloatProperty * scale{nullptr};
     rviz_common::properties::ColorProperty * color{nullptr};
@@ -170,6 +172,10 @@ private:
   rviz_common::properties::FloatProperty * y_min_property_;
   rviz_common::properties::BoolProperty * fix_y_max_property_;
   rviz_common::properties::FloatProperty * y_max_property_;
+  rviz_common::properties::BoolProperty * fix_right_y_min_property_;
+  rviz_common::properties::FloatProperty * right_y_min_property_;
+  rviz_common::properties::BoolProperty * fix_right_y_max_property_;
+  rviz_common::properties::FloatProperty * right_y_max_property_;
   rviz_common::properties::BoolProperty * show_legend_property_;
   rviz_common::properties::IntProperty * legend_font_size_property_;
   rviz_common::properties::EnumProperty * legend_position_property_;

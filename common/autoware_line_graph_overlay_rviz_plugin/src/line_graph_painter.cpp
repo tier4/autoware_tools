@@ -52,12 +52,15 @@ struct Ticks
 /// lines, with some headroom.
 ValueRange computeRange(
   const std::vector<GraphSeries> & series, const std::vector<ReferenceLine> & reference_lines,
-  const double time_window, const std::optional<double> & fixed_min,
+  const Axis axis, const double time_window, const std::optional<double> & fixed_min,
   const std::optional<double> & fixed_max)
 {
   double min = std::numeric_limits<double>::infinity();
   double max = -std::numeric_limits<double>::infinity();
   for (const auto & s : series) {
+    if (s.axis != axis) {
+      continue;
+    }
     for (const auto & point : s.points) {
       if (point.x() < -time_window || point.x() > 0.0 || !std::isfinite(point.y())) {
         continue;
@@ -67,7 +70,7 @@ ValueRange computeRange(
     }
   }
   for (const auto & line : reference_lines) {
-    if (std::isfinite(line.value)) {
+    if (line.axis == axis && std::isfinite(line.value)) {
       min = std::min(min, line.value);
       max = std::max(max, line.value);
     }
@@ -226,6 +229,16 @@ private:
   QPointF last_;
   std::size_t count_{0};
 };
+
+/// @brief Scale of a value axis and how it is labeled.
+struct ValueAxis
+{
+  ValueRange range{0.0, 1.0};
+  Ticks ticks;
+  QColor label_color;
+  /// Width of the widest tick label.
+  double label_width{0.0};
+};
 }  // namespace
 
 void drawLineGraph(
@@ -273,20 +286,49 @@ void drawLineGraph(
     return;
   }
 
-  const ValueRange range =
-    computeRange(series, style.reference_lines, time_window, style.y_min, style.y_max);
+  // Grid and text colors.
+  const QColor grid_color(255, 255, 255, 45);
+  const QColor axis_color(255, 255, 255, 120);
+  const QColor text_color(255, 255, 255, 215);
+
+  // The right axis is only drawn if something is plotted against it.
+  const auto uses_right_axis = [](const auto & item) { return item.axis == Axis::RIGHT; };
+  const bool has_right_axis =
+    std::any_of(series.begin(), series.end(), uses_right_axis) ||
+    std::any_of(style.reference_lines.begin(), style.reference_lines.end(), uses_right_axis);
 
   const int tick_count = std::clamp(static_cast<int>(plot_height / (metrics.height() * 1.8)), 2, 6);
-  const Ticks ticks = computeTicks(range, tick_count);
+  const auto make_axis = [&](
+                           const Axis axis, const std::optional<double> & fixed_min,
+                           const std::optional<double> & fixed_max) {
+    ValueAxis value_axis;
+    value_axis.range =
+      computeRange(series, style.reference_lines, axis, time_window, fixed_min, fixed_max);
+    value_axis.ticks = computeTicks(value_axis.range, tick_count);
+    for (const double value : value_axis.ticks.values) {
+      value_axis.label_width = std::max(
+        value_axis.label_width,
+        metrics.horizontalAdvance(formatValue(value, value_axis.ticks.decimals)));
+    }
+    // With two axes, the labels of an axis that has a single line are drawn in the color of that
+    // line to show which axis the line belongs to.
+    value_axis.label_color = text_color;
+    const auto is_on_axis = [axis](const GraphSeries & s) { return s.axis == axis; };
+    if (has_right_axis && std::count_if(series.begin(), series.end(), is_on_axis) == 1) {
+      value_axis.label_color = std::find_if(series.begin(), series.end(), is_on_axis)->color;
+    }
+    return value_axis;
+  };
+  const ValueAxis left_axis = make_axis(Axis::LEFT, style.y_min, style.y_max);
+  const ValueAxis right_axis = make_axis(Axis::RIGHT, style.right_y_min, style.right_y_max);
+  const auto axis_of = [&](const Axis axis) -> const ValueAxis & {
+    return axis == Axis::RIGHT ? right_axis : left_axis;
+  };
 
-  // Horizontal layout: value labels, plot.
-  double value_label_width = 0.0;
-  for (const double value : ticks.values) {
-    value_label_width =
-      std::max(value_label_width, metrics.horizontalAdvance(formatValue(value, ticks.decimals)));
-  }
-  const double plot_left = rect.left() + padding + value_label_width + label_gap;
-  const double plot_right = rect.right() - padding;
+  // Horizontal layout: labels of the left axis, plot, labels of the right axis.
+  const double plot_left = rect.left() + padding + left_axis.label_width + label_gap;
+  const double plot_right =
+    rect.right() - padding - (has_right_axis ? right_axis.label_width + label_gap : 0.0);
   const double plot_width = plot_right - plot_left;
   if (plot_width < 20.0) {
     painter.restore();
@@ -298,26 +340,38 @@ void drawLineGraph(
     const double x = plot.right() + time / time_window * plot.width();
     return std::min(x, plot.right() + plot.width());
   };
-  const auto to_pixel_y = [&](const double value) {
+  const auto to_pixel_y = [&](const double value, const Axis axis) {
+    const ValueRange & range = axis_of(axis).range;
     const double y = plot.bottom() - (value - range.min) / (range.max - range.min) * plot.height();
     // Far outliers are clamped so that the rasterizer never sees extreme coordinates.
     return std::clamp(y, plot.center().y() - 20000.0, plot.center().y() + 20000.0);
   };
 
-  // Grid and value labels.
-  const QColor grid_color(255, 255, 255, 45);
-  const QColor axis_color(255, 255, 255, 120);
-  const QColor text_color(255, 255, 255, 215);
-  for (const double value : ticks.values) {
-    const double y = to_pixel_y(value);
+  // Value grid and labels. The grid belongs to the left axis, and the right axis has tick marks.
+  for (const double value : left_axis.ticks.values) {
+    const double y = to_pixel_y(value, Axis::LEFT);
     painter.setPen(QPen(grid_color, 1.0));
     painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
     const QRectF label_rect(
-      rect.left() + padding, y - metrics.height() / 2.0, value_label_width, metrics.height());
+      rect.left() + padding, y - metrics.height() / 2.0, left_axis.label_width, metrics.height());
     drawShadowedText(
-      painter, label_rect, Qt::AlignRight | Qt::AlignVCenter, formatValue(value, ticks.decimals),
-      text_color);
+      painter, label_rect, Qt::AlignRight | Qt::AlignVCenter,
+      formatValue(value, left_axis.ticks.decimals), left_axis.label_color);
   }
+  if (has_right_axis) {
+    for (const double value : right_axis.ticks.values) {
+      const double y = to_pixel_y(value, Axis::RIGHT);
+      painter.setPen(QPen(axis_color, 1.0));
+      painter.drawLine(QPointF(plot.right() - 3.0, y), QPointF(plot.right(), y));
+      const QRectF label_rect(
+        plot.right() + label_gap, y - metrics.height() / 2.0, right_axis.label_width + 1.0,
+        metrics.height());
+      drawShadowedText(
+        painter, label_rect, Qt::AlignLeft | Qt::AlignVCenter,
+        formatValue(value, right_axis.ticks.decimals), right_axis.label_color);
+    }
+  }
+
   // Time grid and labels. The labels are placed from "now" to the left, and a label that would
   // touch its neighbor is left out.
   const double widest_time_label_width =
@@ -354,16 +408,20 @@ void drawLineGraph(
   painter.setPen(QPen(axis_color, 1.0));
   painter.drawLine(plot.bottomLeft(), plot.bottomRight());
   painter.drawLine(plot.topLeft(), plot.bottomLeft());
+  if (has_right_axis) {
+    painter.drawLine(plot.topRight(), plot.bottomRight());
+  }
 
   // Reference lines. They are drawn below the lines of the series, and a line outside of a fixed
   // value axis is left out.
   const auto is_visible = [&](const ReferenceLine & line) {
+    const ValueRange & range = axis_of(line.axis).range;
     return std::isfinite(line.value) && line.value >= range.min && line.value <= range.max;
   };
   for (const auto & line : style.reference_lines) {
     if (is_visible(line)) {
       // The line is centered on a row of pixels, otherwise it would be blurred over two rows.
-      const double y = std::floor(to_pixel_y(line.value)) + 0.5;
+      const double y = std::floor(to_pixel_y(line.value, line.axis)) + 0.5;
       painter.setPen(QPen(line.color, 1.0));
       painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
     }
@@ -413,10 +471,10 @@ void drawLineGraph(
       if (before_window) {
         const double ratio = (-time_window - before_window->x()) / (point.x() - before_window->x());
         const double edge_value = before_window->y() + ratio * (point.y() - before_window->y());
-        decimator.add(QPointF(to_pixel_x(-time_window), to_pixel_y(edge_value)));
+        decimator.add(QPointF(to_pixel_x(-time_window), to_pixel_y(edge_value, s.axis)));
         before_window.reset();
       }
-      decimator.add(QPointF(to_pixel_x(point.x()), to_pixel_y(point.y())));
+      decimator.add(QPointF(to_pixel_x(point.x()), to_pixel_y(point.y(), s.axis)));
     }
     flush();
   }
@@ -435,7 +493,7 @@ void drawLineGraph(
     if (!is_visible(line) || line.label.isEmpty()) {
       continue;
     }
-    const double y = to_pixel_y(line.value);
+    const double y = to_pixel_y(line.value, line.axis);
     const double height = legend_metrics.height();
     const double top = y - height - 1.0 >= plot.top() ? y - height - 1.0 : y + 1.0;
     const QRectF label_rect(plot.left() + inset, top, plot.width() - 2.0 * inset, height);
@@ -445,7 +503,8 @@ void drawLineGraph(
   }
 
   // Legend inside the plot: one row per series with a piece of its line, its label and its latest
-  // value. Only the rows that fit into the plot are drawn.
+  // value. A line that is plotted against the right axis is marked. Only the rows that fit into
+  // the plot are drawn.
   const double row_height = legend_metrics.height();
   const double swatch_width = row_height * 1.2;
   const double swatch_gap = row_height * 0.4;
@@ -454,15 +513,17 @@ void drawLineGraph(
     static_cast<int>(series.size()),
     static_cast<int>(std::floor((plot.height() - 2.0 * inset) / row_height)));
   if (style.show_legend && row_count > 0 && max_text_width > 0.0) {
-    const int legend_decimals = std::clamp(ticks.decimals + 1, 2, 6);
     std::vector<QString> texts;
     double text_width = 0.0;
     for (int i = 0; i < row_count; ++i) {
       const auto & points = series[i].points;
       const double latest =
         points.empty() ? std::numeric_limits<double>::quiet_NaN() : points.back().y();
+      const int decimals = std::clamp(axis_of(series[i].axis).ticks.decimals + 1, 2, 6);
       // The value is kept in full, and the label is shortened if the row is too long.
-      const QString value_text = QStringLiteral(" ") + formatValue(latest, legend_decimals);
+      const QString value_text =
+        (series[i].axis == Axis::RIGHT ? QStringLiteral(" (R) ") : QStringLiteral(" ")) +
+        formatValue(latest, decimals);
       const double label_width = max_text_width - legend_metrics.horizontalAdvance(value_text);
       texts.push_back(
         legend_metrics.elidedText(series[i].label, Qt::ElideRight, std::max(label_width, 0.0)) +

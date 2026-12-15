@@ -83,6 +83,15 @@ public:
   }
 };
 
+rviz_common::properties::EnumProperty * createAxisProperty(
+  const QString & description, rviz_common::properties::Property * parent)
+{
+  auto * property = new rviz_common::properties::EnumProperty("Axis", "Left", description, parent);
+  property->addOption("Left", static_cast<int>(Axis::LEFT));
+  property->addOption("Right", static_cast<int>(Axis::RIGHT));
+  return property;
+}
+
 QString seriesName(const std::size_t index)
 {
   return QString("Series %1").arg(index + 1);
@@ -144,16 +153,39 @@ LineGraphOverlayDisplay::LineGraphOverlayDisplay()
 
   fix_y_min_property_ = new BoolProperty(
     "Fix Y Min", false,
-    "Use a fixed lower end of the value axis. It follows the visible data if this is off.", this);
+    "Use a fixed lower end of the left value axis. It follows the visible data if this is off.",
+    this);
   fix_y_min_property_->setDisableChildrenIfFalse(true);
   y_min_property_ =
     new FloatProperty("Y Min", 0.0, "Lower end of the value axis.", fix_y_min_property_);
   fix_y_max_property_ = new BoolProperty(
     "Fix Y Max", false,
-    "Use a fixed upper end of the value axis. It follows the visible data if this is off.", this);
+    "Use a fixed upper end of the left value axis. It follows the visible data if this is off.",
+    this);
   fix_y_max_property_->setDisableChildrenIfFalse(true);
   y_max_property_ =
     new FloatProperty("Y Max", 1.0, "Upper end of the value axis.", fix_y_max_property_);
+
+  // The right axis is only drawn if a series or a limit uses it.
+  auto * right_axis_property = new rviz_common::properties::Property(
+    "Right Axis", QVariant(),
+    "Second value axis with a scale of its own, for lines of another unit or magnitude. It is "
+    "shown when the Axis of a series or of a limit is set to Right.",
+    this);
+  fix_right_y_min_property_ = new BoolProperty(
+    "Fix Y Min", false,
+    "Use a fixed lower end of the right value axis. It follows the visible data if this is off.",
+    right_axis_property);
+  fix_right_y_min_property_->setDisableChildrenIfFalse(true);
+  right_y_min_property_ = new FloatProperty(
+    "Y Min", 0.0, "Lower end of the right value axis.", fix_right_y_min_property_);
+  fix_right_y_max_property_ = new BoolProperty(
+    "Fix Y Max", false,
+    "Use a fixed upper end of the right value axis. It follows the visible data if this is off.",
+    right_axis_property);
+  fix_right_y_max_property_->setDisableChildrenIfFalse(true);
+  right_y_max_property_ = new FloatProperty(
+    "Y Max", 1.0, "Upper end of the right value axis.", fix_right_y_max_property_);
 
   upper_limit_ = createLimit("Upper Limit", 1.0, QColor(255, 82, 82));
   lower_limit_ = createLimit("Lower Limit", 0.0, QColor(255, 171, 64));
@@ -307,6 +339,7 @@ void LineGraphOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
     const QString label = series->label->getString();
     graph_series.label = label.isEmpty() ? series->field->getString() : label;
     graph_series.color = series->color->getColor();
+    graph_series.axis = static_cast<Axis>(series->axis->getOptionInt());
     const double scale = series->scale->getFloat();
     {
       std::lock_guard<std::mutex> lock(series->mutex);
@@ -335,7 +368,8 @@ void LineGraphOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   for (const LimitProperties * limit : {&upper_limit_, &lower_limit_}) {
     if (limit->enabled->getBool()) {
       style.reference_lines.push_back(
-        {limit->level->getFloat(), limit->label->getString(), limit->color->getColor()});
+        {limit->level->getFloat(), limit->label->getString(), limit->color->getColor(),
+         static_cast<Axis>(limit->axis->getOptionInt())});
     }
   }
   if (fix_y_min_property_->getBool()) {
@@ -343,6 +377,12 @@ void LineGraphOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   }
   if (fix_y_max_property_->getBool()) {
     style.y_max = y_max_property_->getFloat();
+  }
+  if (fix_right_y_min_property_->getBool()) {
+    style.right_y_min = right_y_min_property_->getFloat();
+  }
+  if (fix_right_y_max_property_->getBool()) {
+    style.right_y_max = right_y_max_property_->getFloat();
   }
 
   // The painter must be destroyed before the pixel buffer is unlocked, hence this order.
@@ -415,6 +455,7 @@ LineGraphOverlayDisplay::LimitProperties LineGraphOverlayDisplay::createLimit(
     this);
   limit.enabled->setDisableChildrenIfFalse(true);
   limit.level = new FloatProperty("Level", level, "Value of the line.", limit.enabled);
+  limit.axis = createAxisProperty("Value axis that Level refers to.", limit.enabled);
   limit.label = new StringProperty(
     "Label", name, "Text shown at the right end of the line. It may be empty.", limit.enabled);
   limit.color = new ColorProperty("Color", color, "Color of the line.", limit.enabled);
@@ -445,6 +486,10 @@ std::shared_ptr<LineGraphOverlayDisplay::Series> LineGraphOverlayDisplay::create
     "Numeric field of the message, e.g. `twist.linear.x`, `data[0]` or "
     "`metric_array[name=obstacle_ttc/worst].value`. The list shows the fields received so far.",
     series->group, SLOT(updateSeriesSources()), this);
+  series->axis = createAxisProperty(
+    "Value axis that the line is plotted against. Use the right axis for a line of another unit "
+    "or magnitude than the lines of the left axis.",
+    series->group);
   series->label = new StringProperty(
     "Label", "", "Text shown in the legend. The field is used if this is empty.", series->group);
   series->scale = new FloatProperty(

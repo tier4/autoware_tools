@@ -27,6 +27,10 @@
 namespace autoware::line_graph_overlay_rviz_plugin
 {
 
+/// @brief Value axis that a line is plotted against. The right axis has a scale of its own, for
+/// values of another unit or magnitude. It is only drawn if something is plotted against it.
+enum class Axis { LEFT, RIGHT };
+
 struct GraphSeries
 {
   QString label;
@@ -34,6 +38,7 @@ struct GraphSeries
   /// x: seconds relative to the right edge of the graph (0 is "now", negative is the past),
   /// y: value. Points must be ordered by x. A non-finite y breaks the line at that point.
   std::vector<QPointF> points;
+  Axis axis{Axis::LEFT};
 };
 
 /// @brief Horizontal line that marks a value, e.g. a limit that the plotted values should respect.
@@ -43,6 +48,8 @@ struct ReferenceLine
   /// Text drawn next to the line. It may be empty.
   QString label;
   QColor color;
+  /// Axis that `value` refers to.
+  Axis axis{Axis::LEFT};
 };
 
 /// @brief Corner of the plot in which the legend is drawn.
@@ -65,10 +72,13 @@ struct GraphStyle
   /// Size of the legend and of the labels of the reference lines in pixels.
   int legend_font_size{10};
   LegendPosition legend_position{LegendPosition::TOP_LEFT};
-  /// Ends of the value axis. An end that is not set follows the visible data and the reference
-  /// lines, so one end can be fixed while the other one adapts.
+  /// Ends of the left value axis. An end that is not set follows the visible data and the
+  /// reference lines, so one end can be fixed while the other one adapts.
   std::optional<double> y_min;
   std::optional<double> y_max;
+  /// Ends of the right value axis, likewise.
+  std::optional<double> right_y_min;
+  std::optional<double> right_y_max;
   std::vector<ReferenceLine> reference_lines;
 };
 

@@ -47,6 +47,16 @@ bool isReferenceColor(const QRgb pixel)
   return qAlpha(pixel) > 200 && qGreen(pixel) > 200 && qBlue(pixel) > 200 && qRed(pixel) < 80;
 }
 
+bool isYellow(const QRgb pixel)
+{
+  return qAlpha(pixel) > 200 && qRed(pixel) > 200 && qGreen(pixel) > 200 && qBlue(pixel) < 80;
+}
+
+bool isDrawn(const QRgb pixel)
+{
+  return qAlpha(pixel) > 100;
+}
+
 /// @brief Color of the title, the axis labels and the text of the legend.
 bool isTextColor(const QRgb pixel)
 {
@@ -110,20 +120,62 @@ GraphStyle defaultStyle()
   return style;
 }
 
+QImage draw(const std::vector<GraphSeries> & series, const GraphStyle & style)
+{
+  QImage image(image_width, image_height, QImage::Format_ARGB32);
+  image.fill(Qt::transparent);
+  {
+    QPainter painter(&image);
+    drawLineGraph(painter, QRectF(0.0, 0.0, image_width, image_height), series, style);
+  }
+  return image;
+}
+
 QImage draw(const std::vector<QPointF> & points, const GraphStyle & style = defaultStyle())
 {
   GraphSeries series;
   series.label = "label of the line";
   series.color = line_color;
   series.points = points;
+  return draw(std::vector<GraphSeries>{series}, style);
+}
 
-  QImage image(image_width, image_height, QImage::Format_ARGB32);
-  image.fill(Qt::transparent);
-  {
-    QPainter painter(&image);
-    drawLineGraph(painter, QRectF(0.0, 0.0, image_width, image_height), {series}, style);
-  }
-  return image;
+/// @brief A flat line at `value` in the first half of the time window, in the line color.
+GraphSeries earlierSeries(const double value, const Axis axis)
+{
+  GraphSeries series;
+  series.label = "earlier";
+  series.color = line_color;
+  series.points = {{-time_window, value}, {-time_window * 0.55, value}};
+  series.axis = axis;
+  return series;
+}
+
+/// @brief A flat line at `value` in the second half of the time window, in the reference color.
+///
+/// It does not overlap with earlierSeries(), so neither of the two lines hides the other one when
+/// they are at the same height, and it ends before "now".
+GraphSeries laterSeries(const double value, const Axis axis)
+{
+  GraphSeries series;
+  series.label = "later";
+  series.color = reference_color;
+  series.points = {{-time_window * 0.45, value}, {-time_window * 0.25, value}};
+  series.axis = axis;
+  return series;
+}
+
+/// @brief Middle of the image, without the tick labels on both sides. With two axes, the labels
+/// of an axis are drawn in the color of its line.
+const QRect plot_interior(60, 0, image_width - 120, image_height - 20);
+
+/// @brief Style in which both ends of both value axes follow the data.
+GraphStyle fittedStyle()
+{
+  GraphStyle style = defaultStyle();
+  style.y_min.reset();
+  style.y_max.reset();
+  return style;
 }
 
 Extent drawAndMeasureLine(
@@ -379,6 +431,81 @@ TEST_F(LineGraphPainterTest, LeavesOutReferenceLineOutsideOfFixedAxis)
 
   // The value axis is fixed to the range from 0 to 1.
   EXPECT_EQ(measure(draw(flat_line, style), isReferenceColor).pixel_count, 0);
+}
+
+TEST_F(LineGraphPainterTest, PlotsLineAgainstRightAxisWithScaleOfItsOwn)
+{
+  const GraphStyle style = fittedStyle();
+  const auto top_of = [](const QImage & image, bool (*is_counted)(QRgb)) {
+    return measure(image, is_counted, plot_interior).top;
+  };
+
+  // An axis that fits both 10 and 1000 puts the two lines at its bottom and at its top.
+  const QImage one_axis =
+    draw({earlierSeries(10.0, Axis::LEFT), laterSeries(1000.0, Axis::LEFT)}, style);
+  EXPECT_GT(top_of(one_axis, isLineColor), top_of(one_axis, isReferenceColor) + 60);
+
+  // On an axis of its own, each of the two flat lines is in the middle of the plot.
+  const QImage two_axes =
+    draw({earlierSeries(10.0, Axis::LEFT), laterSeries(1000.0, Axis::RIGHT)}, style);
+  EXPECT_NEAR(top_of(two_axes, isLineColor), top_of(two_axes, isReferenceColor), 3);
+}
+
+TEST_F(LineGraphPainterTest, DrawsRightAxisOnlyIfSomethingUsesIt)
+{
+  const GraphStyle style = fittedStyle();
+  const QImage one_axis =
+    draw({earlierSeries(10.0, Axis::LEFT), laterSeries(1000.0, Axis::LEFT)}, style);
+  const QImage two_axes =
+    draw({earlierSeries(10.0, Axis::LEFT), laterSeries(1000.0, Axis::RIGHT)}, style);
+
+  // The lines end before "now", so the right edge of the image, between the title and the time
+  // labels, only holds the tick labels of the right axis.
+  const QRect right_edge(image_width - 12, 20, 12, image_height - 45);
+  EXPECT_EQ(measure(one_axis, isDrawn, right_edge).pixel_count, 0);
+  EXPECT_GT(measure(two_axes, isDrawn, right_edge).pixel_count, 0);
+  // The labels take room from the plot, so the later line ends further to the left.
+  EXPECT_LT(
+    measure(two_axes, isReferenceColor, plot_interior).right,
+    measure(one_axis, isReferenceColor, plot_interior).right - 5);
+}
+
+TEST_F(LineGraphPainterTest, FixesEndsOfRightAxisSeparatelyFromLeftAxis)
+{
+  GraphStyle style = fittedStyle();
+  const std::vector<GraphSeries> series = {
+    earlierSeries(10.0, Axis::LEFT), laterSeries(1000.0, Axis::RIGHT)};
+  const QImage fitted = draw(series, style);
+
+  // Right axis from 0 to 4000: its line is a quarter of the height above the bottom.
+  style.right_y_min = 0.0;
+  style.right_y_max = 4000.0;
+  const QImage right_axis_fixed = draw(series, style);
+
+  EXPECT_GT(
+    measure(right_axis_fixed, isReferenceColor, plot_interior).top,
+    measure(fitted, isReferenceColor, plot_interior).top + 15);
+  EXPECT_EQ(
+    measure(right_axis_fixed, isLineColor, plot_interior).top,
+    measure(fitted, isLineColor, plot_interior).top);
+}
+
+TEST_F(LineGraphPainterTest, PlacesReferenceLineOnItsAxis)
+{
+  GraphStyle style = fittedStyle();
+  const std::vector<GraphSeries> series = {
+    earlierSeries(10.0, Axis::LEFT), laterSeries(1000.0, Axis::RIGHT)};
+  // The value of the reference line is one of the right axis, on which it meets the line at 1000.
+  // It is visible where the lines of the series do not cover it.
+  style.reference_lines.push_back({1000.0, "", QColor(255, 255, 0), Axis::RIGHT});
+  const QImage image = draw(series, style);
+
+  const Extent reference = measure(image, isYellow, plot_interior);
+  ASSERT_GT(reference.pixel_count, 0);
+  EXPECT_NEAR(reference.top, measure(image, isReferenceColor, plot_interior).top, 4);
+  // The line of the left axis at 10 is in the middle of the plot too, although 1000 is far
+  // above 10.
+  EXPECT_NEAR(reference.top, measure(image, isLineColor, plot_interior).top, 4);
 }
 
 TEST_F(LineGraphPainterTest, KeepsPeakOfSingleSampleInDenseLine)
