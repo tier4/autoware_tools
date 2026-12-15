@@ -62,7 +62,7 @@ Integers and booleans are plotted as numbers. A string is plotted if it is entir
 | Series Count                            | Number of lines.                                                                         |
 | Series N: Topic, Field                  | Data source of the line.                                                                 |
 | Series N: Axis                          | Value axis that the line is plotted against, `Left` or `Right`.                          |
-| Series N: Derivative (Window)           | Plot the rate of change of the field per second, taken over the window.                  |
+| Series N: Derivative (Window)           | Plot the rate of change of the field per second, by the central difference.              |
 | Series N: Label, Scale, Color           | Legend text (the field if empty), factor applied to the value, line color.               |
 
 The two ends of the value axis are fixed separately. For example, a time to collision is easier to read with only **Fix Y Min** enabled and **Y Min** set to `0`, so that the axis starts at zero and still adapts to the largest value.
@@ -83,7 +83,8 @@ Lines of different units or magnitudes, such as a velocity and a time to collisi
 Enable **Derivative** of a series to plot the rate of change of its field per second instead of the field, for example the jerk for an acceleration or the acceleration for a velocity. To see both, plot the field in one series and its derivative in another one, on the other value axis.
 
 - The time difference is taken from the stamp of the messages, `header.stamp` or `stamp`. RViz handles the messages that arrived since the last frame in one go, so the time of reception is the same for several messages and cannot be used. It is only used for messages without a stamp, for which the derivative is unreliable.
-- **Window** is the time span over which the rate of change is taken, 0.2 s by default. The difference between consecutive messages amplifies the noise and the quantization of the value. A longer window gives a smoother line that is delayed by half the window. `0` uses consecutive messages.
+- The rate of change at a message is the central difference: the slope between a later and an earlier message, about half the **Window** away on each side. A peak of the derivative is therefore at the time of the change that causes it, not later. The line of the derivative ends half the window before the line of the field, because the rate at a message is only known once the messages after it have arrived.
+- **Window** is 0.2 s by default. The difference between messages close to each other amplifies the noise and the quantization of the value, and a longer window gives a smoother line. `0` takes the rate at a message from the messages next to it.
 - **Scale** is applied to the derivative.
 
 The legend is drawn inside the graph and the title is optional, so the whole area is used for the graph when the **Title** is empty.

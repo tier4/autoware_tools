@@ -504,10 +504,14 @@ std::shared_ptr<LineGraphOverlayDisplay::Series> LineGraphOverlayDisplay::create
   series->derivative->setDisableChildrenIfFalse(true);
   series->derivative_window = new FloatProperty(
     "Window", 0.2,
-    "Time span over which the rate of change is taken [s]. A longer window gives a smoother line "
-    "that is delayed by half the window. 0 uses consecutive messages.",
+    "Time span over which the rate of change is taken by the central difference, centered on "
+    "each message [s]. A longer window gives a smoother line. The line ends half the window "
+    "before the line of the field, because the rate at a message is only known once the messages "
+    "after it have arrived. 0 takes the rate at a message from the messages next to it.",
     series->derivative, SLOT(updateSeriesSources()), this);
   series->derivative_window->setMin(0.0);
+  // The values of the messages in the window are kept, so the window is limited.
+  series->derivative_window->setMax(5.0);
   series->label = new StringProperty(
     "Label", "", "Text shown in the legend. The field is used if this is empty.", series->group);
   series->scale = new FloatProperty(
@@ -658,22 +662,27 @@ void LineGraphOverlayDisplay::subscribe(
       }
       series->is_message_received = true;
       series->last_value_valid = std::isfinite(value);
-      if (series->is_derivative) {
-        // Without a value the rate starts over and the line is broken like the one of the field.
-        const auto rate = series->rate_of_change.update(stamp, value, series->rate_window);
-        if (std::isfinite(value) && !rate) {
-          continue;  // the first message after a start has no rate
+      double time = now;
+      if (series->is_derivative && std::isfinite(value)) {
+        // The rate is the one of an earlier message, so it is placed at the time of that message.
+        const auto rate = series->rate_of_change.update(stamp, value, now, series->rate_window);
+        if (!rate) {
+          continue;  // not known yet
         }
-        value = rate.value_or(std::numeric_limits<double>::quiet_NaN());
+        time = rate->time;
+        value = rate->rate;
+      } else if (series->is_derivative) {
+        // Without a value the rate starts over and the line is broken like the one of the field.
+        series->rate_of_change.reset();
       }
       // The clock went back, e.g. a rosbag was restarted.
-      if (!series->samples.empty() && now < series->samples.back().time) {
+      if (!series->samples.empty() && time < series->samples.back().time) {
         series->samples.clear();
       }
       if (series->samples.size() >= max_sample_count) {
         series->samples.pop_front();
       }
-      series->samples.push_back({now, value});
+      series->samples.push_back({time, value});
     }
 
     const auto wall_now = std::chrono::steady_clock::now();
