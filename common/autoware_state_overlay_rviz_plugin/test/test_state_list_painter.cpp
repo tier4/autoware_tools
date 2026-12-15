@@ -20,7 +20,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace autoware::state_overlay_rviz_plugin
@@ -35,11 +37,13 @@ bool isValueColor(const QRgb pixel)
   return qAlpha(pixel) > 150 && qRed(pixel) > 150 && qBlue(pixel) > 150 && qGreen(pixel) < 100;
 }
 
-std::vector<StateRow> rows(const int count, const QString & value = "AUTONOMOUS")
+const QStringList options = {"STOP", "AUTO", "LOCAL", "REMOTE"};
+
+std::vector<StateRow> rows(const int count, const Indicator & indicator = {1, value_color, {}})
 {
   std::vector<StateRow> result;
   for (int i = 0; i < count; ++i) {
-    result.push_back({"Operation", {value, value_color}});
+    result.push_back({Icon::STEERING_WHEEL, "Operation", options, indicator});
   }
   return result;
 }
@@ -73,7 +77,6 @@ TEST_F(StateListPainterTest, FitsSizeToText)
   const StateListStyle style;
   const QSize one_row = measureStateList(rows(1), style);
   const QSize seven_rows = measureStateList(rows(7), style);
-  const QSize longer_value = measureStateList(rows(1, "OPERATING: EMERGENCY STOP"), style);
 
   // A row is about one line of text high.
   EXPECT_GT(one_row.height(), style.font_size);
@@ -84,12 +87,86 @@ TEST_F(StateListPainterTest, FitsSizeToText)
   EXPECT_GT(row_height, style.font_size);
   EXPECT_LT(row_height, one_row.height());
   EXPECT_EQ(seven_rows.width(), one_row.width());
-  EXPECT_GT(longer_value.width(), one_row.width());
   // Seven rows of 11 px text stay small.
-  EXPECT_LT(seven_rows.width(), 200);
-  EXPECT_LT(seven_rows.height(), 130);
+  EXPECT_LT(seven_rows.width(), 320);
+  EXPECT_LT(seven_rows.height(), 160);
 
   EXPECT_TRUE(measureStateList({}, style).isEmpty());
+}
+
+TEST_F(StateListPainterTest, KeepsSizeWhileStatesChange)
+{
+  const StateListStyle style;
+  const QSize size = measureStateList(rows(3), style);
+
+  EXPECT_EQ(measureStateList(rows(3, {3, value_color, {}}), style), size);
+  EXPECT_EQ(measureStateList(rows(3, noData()), style), size);
+  // A note that is longer than the label is shortened instead of widening the list.
+  EXPECT_EQ(
+    measureStateList(rows(3, {2, value_color, "A NOTE LONGER THAN THE LABEL"}), style), size);
+}
+
+TEST_F(StateListPainterTest, StretchesOptionsOfShortRowsToWidestRow)
+{
+  const StateListStyle style;
+  std::vector<StateRow> list = rows(1);
+  list.push_back({Icon::FLAG, "Route", {"SET"}, {0, value_color, {}}});
+  const QSize size = measureStateList(list, style);
+  QImage image(size, QImage::Format_ARGB32);
+  image.fill(Qt::transparent);
+  {
+    QPainter painter(&image);
+    drawStateList(painter, list, style);
+  }
+
+  // The single option of the second row is lit and spans to the right end of the first row.
+  int right_end = 0;
+  for (int y = size.height() / 2; y < size.height(); ++y) {
+    for (int x = 0; x < size.width(); ++x) {
+      if (isValueColor(image.pixel(x, y))) {
+        right_end = std::max(right_end, x);
+      }
+    }
+  }
+  EXPECT_GT(right_end, size.width() - 12);
+}
+
+TEST_F(StateListPainterTest, LeavesOutIconsAndLabels)
+{
+  StateListStyle style;
+  const QSize full = measureStateList(rows(3), style);
+  style.show_labels = false;
+  const QSize icons_only = measureStateList(rows(3), style);
+  style.show_icons = false;
+  const QSize values_only = measureStateList(rows(3), style);
+
+  EXPECT_LT(icons_only.width(), full.width() - 30);
+  EXPECT_LT(values_only.width(), icons_only.width() - 8);
+  EXPECT_EQ(icons_only.height(), full.height());
+}
+
+TEST_F(StateListPainterTest, DrawsIconsInColorOfValue)
+{
+  const QRectF box(0.0, 0.0, 48.0, 48.0);
+  for (const Icon icon :
+       {Icon::STEERING_WHEEL, Icon::CAR, Icon::LANES, Icon::FLAG, Icon::CROSSHAIR, Icon::GAUGE,
+        Icon::WARNING}) {
+    QImage image(48, 48, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    {
+      QPainter painter(&image);
+      drawIcon(painter, icon, box, value_color);
+    }
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+      for (int x = 0; x < image.width(); ++x) {
+        count += isValueColor(image.pixel(x, y)) ? 1 : 0;
+      }
+    }
+    // A line drawing, neither empty nor a filled square.
+    EXPECT_GT(count, 60) << "icon " << static_cast<int>(icon);
+    EXPECT_LT(count, 48 * 48 / 2) << "icon " << static_cast<int>(icon);
+  }
 }
 
 TEST_F(StateListPainterTest, GrowsWithFontSize)
@@ -101,6 +178,39 @@ TEST_F(StateListPainterTest, GrowsWithFontSize)
 
   EXPECT_GT(large.width(), small.width() * 3 / 2);
   EXPECT_GT(large.height(), small.height() * 3 / 2);
+}
+
+TEST_F(StateListPainterTest, LightsOnlyActiveOption)
+{
+  const StateListStyle style;
+  const auto lit_columns = [&style](const Indicator & indicator) {
+    const auto list = rows(1, indicator);
+    const QSize size = measureStateList(list, style);
+    QImage image(size, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    {
+      QPainter painter(&image);
+      drawStateList(painter, list, style);
+    }
+    int left = size.width();
+    int right = -1;
+    for (int y = 0; y < size.height(); ++y) {
+      for (int x = 0; x < size.width(); ++x) {
+        if (isValueColor(image.pixel(x, y))) {
+          left = std::min(left, x);
+          right = std::max(right, x);
+        }
+      }
+    }
+    return std::make_pair(left, right);
+  };
+
+  const auto second = lit_columns({1, value_color, {}});
+  const auto fourth = lit_columns({3, value_color, {}});
+  // The icon is drawn in the color too, so the lit option is the rightmost colored area.
+  EXPECT_LT(second.second, fourth.second - 20);
+  // Nothing is lit before the first message, and the icon is gray.
+  EXPECT_EQ(lit_columns(noData()).second, -1);
 }
 
 TEST_F(StateListPainterTest, DrawsValuesInTheirColorInsideMeasuredSize)

@@ -52,23 +52,34 @@ constexpr char driving_factor_topic[] = "/planning/driving_factor";
 constexpr char driving_factor_type[] = "lane_event_classifier_msgs/msg/DrivingFactor";
 constexpr char driving_state_field[] = "driving_state.state";
 
-/// @brief Names of the rows and whether they are shown by default.
+/// @brief Name, icon, options and description of a row.
 struct RowDefinition
 {
   const char * label;
+  Icon icon;
+  const QStringList & (*options)();
   const char * description;
 };
 
-constexpr RowDefinition row_definitions[] = {
-  {"Operation", "Operation mode of Autoware, from /api/operation_mode/state."},
-  {"Vehicle", "Control mode reported by the vehicle, from /vehicle/status/control_mode."},
-  {"Driving", "Driving state, from /planning/driving_factor."},
-  {"Route", "Route state, from /api/routing/state."},
-  {"Localization",
-   "Initialization state of the localization, from "
-   "/api/localization/initialization_state."},
-  {"Motion", "Motion state, from /api/motion/state. STARTING waits for the start to be accepted."},
-  {"MRM", "State of the minimal risk maneuver, from /api/fail_safe/mrm_state."},
+const RowDefinition row_definitions[] = {
+  {"Operation", Icon::STEERING_WHEEL, operationModeOptions,
+   "Operation mode of Autoware, from /api/operation_mode/state. Yellow while changing to the lit "
+   "mode. Orange with NO CTRL while Autoware has no control of the vehicle."},
+  {"Vehicle", Icon::CAR, controlModeOptions,
+   "Control mode reported by the vehicle, from /vehicle/status/control_mode. DISENG is "
+   "disengaged."},
+  {"Driving", Icon::LANES, drivingStateOptions,
+   "Driving state, from /planning/driving_factor: lane following, lane changing, aborting a lane "
+   "change, intentional lane crossing."},
+  {"Route", Icon::FLAG, routeStateOptions, "Route state, from /api/routing/state."},
+  {"Localization", Icon::CROSSHAIR, localizationStateOptions,
+   "Initialization state of the localization, from /api/localization/initialization_state: "
+   "uninitialized, initializing, initialized."},
+  {"Motion", Icon::GAUGE, motionStateOptions,
+   "Motion state, from /api/motion/state. START waits for the start to be accepted."},
+  {"MRM", Icon::WARNING, mrmStateOptions,
+   "State of the minimal risk maneuver, from /api/fail_safe/mrm_state: normal, operating, "
+   "succeeded, failed. The behavior, e.g. E-STOP, is shown in place of the name."},
 };
 }  // namespace
 
@@ -97,8 +108,9 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
     SLOT(updateOverlayGeometry()), this);
   offset_y_property_->setMin(0);
 
-  font_size_property_ =
-    new IntProperty("Font Size", 11, "Size of the text [px].", this, SLOT(requestRepaint()), this);
+  font_size_property_ = new IntProperty(
+    "Font Size", 11, "Size of the text [px]. The icons and the badges follow it.", this,
+    SLOT(requestRepaint()), this);
   font_size_property_->setMin(6);
   font_size_property_->setMax(64);
 
@@ -107,6 +119,15 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
     SLOT(requestRepaint()), this);
   background_alpha_property_->setMin(0.0);
   background_alpha_property_->setMax(1.0);
+
+  show_icons_property_ = new BoolProperty(
+    "Show Icons", true, "Show an icon in front of each row, in the color of its value.", this,
+    SLOT(requestRepaint()), this);
+  show_labels_property_ = new BoolProperty(
+    "Show Labels", true,
+    "Show the name of each row. Without the names the icons tell the rows apart, and the list is "
+    "narrower.",
+    this, SLOT(requestRepaint()), this);
 
   auto * rows_property = new Property("Rows", QVariant(), "States that are listed.", this);
   for (std::size_t i = 0; i < ROW_COUNT; ++i) {
@@ -189,28 +210,29 @@ void AutowareStateOverlayDisplay::subscribe()
     "/api/operation_mode/state", api_qos, [this](const OperationModeState::ConstSharedPtr msg) {
       setState(
         OPERATION_MODE,
-        operationModeText(msg->mode, msg->is_in_transition, msg->is_autoware_control_enabled));
+        operationModeIndicator(msg->mode, msg->is_in_transition, msg->is_autoware_control_enabled));
     }));
   subscriptions_.push_back(node_->create_subscription<ControlModeReport>(
     "/vehicle/status/control_mode", report_qos,
     [this](const ControlModeReport::ConstSharedPtr msg) {
-      setState(CONTROL_MODE, controlModeText(msg->mode));
+      setState(CONTROL_MODE, controlModeIndicator(msg->mode));
     }));
   subscriptions_.push_back(node_->create_subscription<RouteState>(
-    "/api/routing/state", api_qos,
-    [this](const RouteState::ConstSharedPtr msg) { setState(ROUTE, routeStateText(msg->state)); }));
+    "/api/routing/state", api_qos, [this](const RouteState::ConstSharedPtr msg) {
+      setState(ROUTE, routeStateIndicator(msg->state));
+    }));
   subscriptions_.push_back(node_->create_subscription<LocalizationInitializationState>(
     "/api/localization/initialization_state", api_qos,
     [this](const LocalizationInitializationState::ConstSharedPtr msg) {
-      setState(LOCALIZATION, localizationStateText(msg->state));
+      setState(LOCALIZATION, localizationStateIndicator(msg->state));
     }));
   subscriptions_.push_back(node_->create_subscription<MotionState>(
     "/api/motion/state", api_qos, [this](const MotionState::ConstSharedPtr msg) {
-      setState(MOTION, motionStateText(msg->state));
+      setState(MOTION, motionStateIndicator(msg->state));
     }));
   subscriptions_.push_back(node_->create_subscription<MrmState>(
     "/api/fail_safe/mrm_state", api_qos, [this](const MrmState::ConstSharedPtr msg) {
-      setState(MRM, mrmStateText(msg->state, msg->behavior));
+      setState(MRM, mrmStateIndicator(msg->state, msg->behavior));
     }));
 
   // The driving state comes from a package that this one is not built against, so its message is
@@ -222,13 +244,13 @@ void AutowareStateOverlayDisplay::subscribe()
       driving_factor_topic, driving_factor_type, report_qos,
       [this](std::shared_ptr<rclcpp::SerializedMessage> serialized) {
         if (const auto state = driving_state_reader_->read(*serialized)) {
-          setState(DRIVING_STATE, drivingStateText(*state));
+          setState(DRIVING_STATE, drivingStateIndicator(*state));
         }
       }));
     deleteStatus("Driving");
   } catch (const std::exception & e) {
     driving_state_reader_.reset();
-    setState(DRIVING_STATE, {QStringLiteral("N/A"), state_colors::unknown});
+    setState(DRIVING_STATE, {std::nullopt, state_colors::unknown, QStringLiteral("N/A")});
     setStatus(
       StatusProperty::Warn, "Driving",
       QString("The driving state is not available: %1").arg(e.what()));
@@ -241,10 +263,12 @@ void AutowareStateOverlayDisplay::unsubscribe()
   driving_state_reader_.reset();
 }
 
-void AutowareStateOverlayDisplay::setState(const Row row, const StateText & state)
+void AutowareStateOverlayDisplay::setState(const Row row, const Indicator & state)
 {
   auto & stored = states_[row];
-  if (stored && stored->text == state.text && stored->color == state.color) {
+  if (
+    stored && stored->active == state.active && stored->color == state.color &&
+    stored->note == state.note) {
     return;
   }
   stored = state;
@@ -287,12 +311,17 @@ void AutowareStateOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   std::vector<StateRow> rows;
   for (std::size_t i = 0; i < ROW_COUNT; ++i) {
     if (row_properties_[i]->getBool()) {
-      rows.push_back({row_definitions[i].label, states_[i].value_or(noData())});
+      rows.push_back(
+        {row_definitions[i].icon, row_definitions[i].label, row_definitions[i].options(),
+         states_[i].value_or(noData())});
     }
   }
   StateListStyle style;
   style.font_size = font_size_property_->getInt();
   style.background_alpha = background_alpha_property_->getFloat();
+  style.show_icons = show_icons_property_->getBool();
+  // A row needs either its icon or its name to be told apart from the others.
+  style.show_labels = show_labels_property_->getBool() || !style.show_icons;
 
   // The overlay is as large as its text, so it covers as little of the view as possible.
   const QSize size = measureStateList(rows, style).expandedTo(QSize(1, 1));

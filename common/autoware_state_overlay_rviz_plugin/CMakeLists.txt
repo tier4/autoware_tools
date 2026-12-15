@@ -12,7 +12,7 @@ add_definitions(-DQT_NO_KEYWORDS)
 
 ament_auto_add_library(${PROJECT_NAME} SHARED
   src/integer_field_reader.cpp
-  src/state_text.cpp
+  src/state_indicator.cpp
   src/state_list_painter.cpp
   src/autoware_state_overlay_display.cpp
 )
@@ -26,12 +26,12 @@ pluginlib_export_plugin_description_file(rviz_common plugins/plugin_description.
 if(BUILD_TESTING)
   find_package(std_msgs REQUIRED)
 
-  ament_auto_add_gtest(test_state_text
-    test/test_state_text.cpp
-    src/state_text.cpp
+  ament_auto_add_gtest(test_state_indicator
+    test/test_state_indicator.cpp
+    src/state_indicator.cpp
   )
-  target_include_directories(test_state_text PRIVATE src)
-  target_link_libraries(test_state_text ${QT_LIBRARIES})
+  target_include_directories(test_state_indicator PRIVATE src)
+  target_link_libraries(test_state_indicator ${QT_LIBRARIES})
 
   ament_auto_add_gtest(test_integer_field_reader
     test/test_integer_field_reader.cpp

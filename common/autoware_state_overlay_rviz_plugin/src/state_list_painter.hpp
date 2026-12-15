@@ -15,40 +15,65 @@
 #ifndef STATE_LIST_PAINTER_HPP_
 #define STATE_LIST_PAINTER_HPP_
 
-#include "state_text.hpp"
+#include "state_indicator.hpp"
 
 #include <QPainter>
+#include <QRectF>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 
 #include <vector>
 
 namespace autoware::state_overlay_rviz_plugin
 {
 
-/// @brief One row of the list: the name of a state and its value.
+/// @brief Symbol drawn in front of a row, in the color of its value.
+enum class Icon {
+  STEERING_WHEEL,
+  CAR,
+  LANES,
+  FLAG,
+  CROSSHAIR,
+  GAUGE,
+  WARNING,
+};
+
+/// @brief One row of the list: the name of a state, its options and which of them is lit.
 struct StateRow
 {
+  Icon icon;
   QString label;
-  StateText value;
+  QStringList options;
+  Indicator indicator;
 };
 
 struct StateListStyle
 {
-  /// Size of the text in pixels.
+  /// Size of the text in pixels. The icons and the options follow it.
   int font_size{11};
-  /// Opacity of the dark backdrop; 0 draws only the text.
+  /// Opacity of the dark backdrop; 0 draws only the rows.
   double background_alpha{0.5};
+  bool show_icons{true};
+  /// Without the labels the icons tell the rows apart, which makes the list narrower.
+  bool show_labels{true};
 };
 
 /// @brief Size in pixels that drawStateList() needs for `rows`, so that the overlay is no larger
-/// than its text.
+/// than its content.
+///
+/// It depends on the labels and the options, not on which options are lit, so it stays the same
+/// while the states change.
 QSize measureStateList(const std::vector<StateRow> & rows, const StateListStyle & style);
 
-/// @brief Draws the rows as a list with the labels in one column and the values in another one,
-/// from the top left corner of the painter's device.
+/// @brief Draws the rows as a list with an icon, the label and the options, of which the active
+/// one is lit, from the top left corner of the painter's device. The options of each row are
+/// stretched to the width of the widest row.
 void drawStateList(
   QPainter & painter, const std::vector<StateRow> & rows, const StateListStyle & style);
+
+/// @brief Draws `icon` as a line drawing in `color` that fills `box`, which should be square.
+void drawIcon(QPainter & painter, Icon icon, const QRectF & box, const QColor & color);
 
 }  // namespace autoware::state_overlay_rviz_plugin
 

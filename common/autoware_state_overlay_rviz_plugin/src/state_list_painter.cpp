@@ -16,7 +16,10 @@
 
 #include <QFont>
 #include <QFontMetricsF>
-#include <QRectF>
+#include <QPainterPath>
+#include <QPen>
+#include <QPolygonF>
+#include <QStringList>
 
 #include <algorithm>
 #include <cmath>
@@ -27,33 +30,72 @@ namespace autoware::state_overlay_rviz_plugin
 
 namespace
 {
-/// @brief Fonts and the layout that follows from them.
+/// @brief Fonts and the layout that follows from them. It does not depend on which options are lit,
+/// so that the list keeps its size.
 struct Layout
 {
   QFont label_font;
-  QFont value_font;
+  QFont note_font;
+  QFont option_font;
+  bool show_icons{true};
+  bool show_labels{true};
   double padding{0.0};
-  double column_gap{0.0};
+  double gap{0.0};
   double row_height{0.0};
+  double row_gap{0.0};
+  double icon_size{0.0};
+  double option_padding{0.0};
+  double option_gap{0.0};
   double label_width{0.0};
-  double value_width{0.0};
+  /// Width of the options of the widest row, to which every row is stretched.
+  double options_width{0.0};
 
   Layout(const std::vector<StateRow> & rows, const StateListStyle & style)
+  : show_icons(style.show_icons), show_labels(style.show_labels)
   {
     label_font.setPixelSize(std::max(style.font_size, 1));
-    // The values are bold, so that they stand out from the names.
-    value_font = label_font;
-    value_font.setBold(true);
+    note_font = label_font;
+    note_font.setBold(true);
+    // The options are a little smaller than the labels, so that they fit into their boxes.
+    option_font.setPixelSize(std::max(static_cast<int>(std::lround(style.font_size * 0.9)), 1));
+    option_font.setBold(true);
     const QFontMetricsF label_metrics(label_font);
-    const QFontMetricsF value_metrics(value_font);
+    const QFontMetricsF option_metrics(option_font);
 
-    padding = std::max(3.0, label_metrics.height() * 0.35);
-    column_gap = label_metrics.height() * 0.6;
-    row_height = std::max(label_metrics.height(), value_metrics.height());
+    const double text_height = label_metrics.height();
+    padding = std::max(4.0, text_height * 0.45);
+    gap = text_height * 0.45;
+    row_height = std::round(text_height * 1.2);
+    row_gap = std::max(1.0, std::round(text_height * 0.15));
+    icon_size = std::round(text_height * 1.1);
+    option_padding = std::round(text_height * 0.3);
+    option_gap = std::max(2.0, std::round(text_height * 0.15));
     for (const auto & row : rows) {
       label_width = std::max(label_width, label_metrics.horizontalAdvance(row.label));
-      value_width = std::max(value_width, value_metrics.horizontalAdvance(row.value.text));
+      options_width = std::max(options_width, naturalOptionsWidth(row, option_metrics));
     }
+  }
+
+  double naturalOptionWidth(const QString & option, const QFontMetricsF & metrics) const
+  {
+    return metrics.horizontalAdvance(option) + 2.0 * option_padding;
+  }
+
+  double naturalOptionsWidth(const StateRow & row, const QFontMetricsF & metrics) const
+  {
+    double width = 0.0;
+    for (const auto & option : row.options) {
+      width += naturalOptionWidth(option, metrics);
+    }
+    return width + option_gap * std::max(0, static_cast<int>(row.options.size()) - 1);
+  }
+
+  double iconLeft() const { return padding; }
+  double labelLeft() const { return iconLeft() + (show_icons ? icon_size + gap : 0.0); }
+  double optionsLeft() const { return labelLeft() + (show_labels ? label_width + gap : 0.0); }
+  double rowTop(const std::size_t index) const
+  {
+    return padding + (row_height + row_gap) * static_cast<double>(index);
   }
 
   QSize size(const std::size_t row_count) const
@@ -61,9 +103,10 @@ struct Layout
     if (row_count == 0) {
       return {};
     }
+    const double count = static_cast<double>(row_count);
     return {
-      static_cast<int>(std::ceil(2.0 * padding + label_width + column_gap + value_width)),
-      static_cast<int>(std::ceil(2.0 * padding + row_height * static_cast<double>(row_count)))};
+      static_cast<int>(std::ceil(optionsLeft() + options_width + padding)),
+      static_cast<int>(std::ceil(2.0 * padding + row_height * count + row_gap * (count - 1.0)))};
   }
 };
 
@@ -77,7 +120,131 @@ void drawShadowedText(
   painter.setPen(color);
   painter.drawText(rect, flags, text);
 }
+
+/// @brief Draws the options of a row side by side, stretched to the common width. The lit one is
+/// filled with the color of the state, like a selected radio button, and the others are outlined.
+void drawOptions(QPainter & painter, const StateRow & row, const double top, const Layout & layout)
+{
+  if (row.options.isEmpty()) {
+    return;
+  }
+  const QFontMetricsF metrics(layout.option_font);
+  // The room that the widest row has in addition is shared equally by the options of this row.
+  const double extra =
+    (layout.options_width - layout.naturalOptionsWidth(row, metrics)) / row.options.size();
+  painter.setFont(layout.option_font);
+
+  double left = layout.optionsLeft();
+  for (int i = 0; i < row.options.size(); ++i) {
+    const double width = layout.naturalOptionWidth(row.options[i], metrics) + extra;
+    const QRectF rect(left, top, width, layout.row_height);
+    const QRectF box = rect.adjusted(0.5, 0.5, -0.5, -0.5);
+    const double radius = std::min(3.0, rect.height() / 2.0);
+    if (row.indicator.active && *row.indicator.active == i) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(row.indicator.color);
+      painter.drawRoundedRect(box, radius, radius);
+      // Dark text on the bright fill.
+      painter.setPen(QColor(20, 20, 20));
+      painter.drawText(rect, Qt::AlignCenter, row.options[i]);
+    } else {
+      painter.setPen(QPen(QColor(255, 255, 255, 50), 1.0));
+      painter.setBrush(QColor(255, 255, 255, 12));
+      painter.drawRoundedRect(box, radius, radius);
+      painter.setPen(QColor(255, 255, 255, 95));
+      painter.drawText(rect, Qt::AlignCenter, row.options[i]);
+    }
+    left += width + layout.option_gap;
+  }
+}
 }  // namespace
+
+void drawIcon(QPainter & painter, const Icon icon, const QRectF & box, const QColor & color)
+{
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  // The drawings below use a 24 x 24 grid.
+  painter.translate(box.topLeft());
+  painter.scale(box.width() / 24.0, box.height() / 24.0);
+  QPen pen(color, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+  painter.setPen(pen);
+  painter.setBrush(Qt::NoBrush);
+
+  switch (icon) {
+    case Icon::STEERING_WHEEL: {
+      painter.drawEllipse(QPointF(12.0, 12.0), 9.0, 9.0);
+      painter.setBrush(color);
+      painter.drawEllipse(QPointF(12.0, 12.0), 2.2, 2.2);
+      painter.drawLine(QPointF(3.5, 11.0), QPointF(9.8, 12.0));
+      painter.drawLine(QPointF(20.5, 11.0), QPointF(14.2, 12.0));
+      painter.drawLine(QPointF(12.0, 14.2), QPointF(12.0, 20.5));
+      break;
+    }
+    case Icon::CAR: {
+      QPainterPath body;
+      body.moveTo(3.0, 16.5);
+      body.lineTo(3.0, 12.5);
+      body.lineTo(6.0, 11.5);
+      body.lineTo(8.5, 7.0);
+      body.lineTo(15.5, 7.0);
+      body.lineTo(18.5, 11.5);
+      body.lineTo(21.0, 12.5);
+      body.lineTo(21.0, 16.5);
+      body.closeSubpath();
+      painter.drawPath(body);
+      painter.setBrush(color);
+      painter.drawEllipse(QPointF(7.5, 17.0), 2.3, 2.3);
+      painter.drawEllipse(QPointF(16.5, 17.0), 2.3, 2.3);
+      break;
+    }
+    case Icon::LANES: {
+      painter.drawLine(QPointF(7.0, 3.0), QPointF(3.0, 21.0));
+      painter.drawLine(QPointF(17.0, 3.0), QPointF(21.0, 21.0));
+      pen.setDashPattern({1.5, 2.0});
+      painter.setPen(pen);
+      painter.drawLine(QPointF(12.0, 3.0), QPointF(12.0, 21.0));
+      break;
+    }
+    case Icon::FLAG: {
+      painter.drawLine(QPointF(5.0, 21.0), QPointF(5.0, 3.0));
+      QPolygonF flag;
+      flag << QPointF(5.0, 3.5) << QPointF(19.0, 7.5) << QPointF(5.0, 11.5);
+      painter.setBrush(color);
+      painter.drawPolygon(flag);
+      break;
+    }
+    case Icon::CROSSHAIR: {
+      painter.drawEllipse(QPointF(12.0, 12.0), 6.5, 6.5);
+      painter.drawLine(QPointF(12.0, 2.0), QPointF(12.0, 5.5));
+      painter.drawLine(QPointF(12.0, 18.5), QPointF(12.0, 22.0));
+      painter.drawLine(QPointF(2.0, 12.0), QPointF(5.5, 12.0));
+      painter.drawLine(QPointF(18.5, 12.0), QPointF(22.0, 12.0));
+      painter.setBrush(color);
+      painter.drawEllipse(QPointF(12.0, 12.0), 1.8, 1.8);
+      break;
+    }
+    case Icon::GAUGE: {
+      // A semicircle from 9 o'clock to 3 o'clock with a needle.
+      painter.drawArc(QRectF(3.0, 5.0, 18.0, 18.0), 0, 180 * 16);
+      painter.drawLine(QPointF(3.0, 14.0), QPointF(21.0, 14.0));
+      painter.drawLine(QPointF(12.0, 14.0), QPointF(16.5, 8.5));
+      painter.setBrush(color);
+      painter.drawEllipse(QPointF(12.0, 14.0), 1.8, 1.8);
+      break;
+    }
+    case Icon::WARNING: {
+      QPolygonF triangle;
+      triangle << QPointF(12.0, 3.0) << QPointF(22.0, 20.5) << QPointF(2.0, 20.5);
+      painter.drawPolygon(triangle);
+      painter.drawLine(QPointF(12.0, 9.0), QPointF(12.0, 14.0));
+      painter.setBrush(color);
+      painter.setPen(Qt::NoPen);
+      painter.drawEllipse(QPointF(12.0, 17.3), 1.3, 1.3);
+      break;
+    }
+  }
+  painter.restore();
+}
 
 QSize measureStateList(const std::vector<StateRow> & rows, const StateListStyle & style)
 {
@@ -100,21 +267,40 @@ void drawStateList(
   if (background_alpha > 0.0) {
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(0, 0, 0, static_cast<int>(std::lround(background_alpha * 255.0))));
-    painter.drawRoundedRect(QRectF(0.0, 0.0, size.width(), size.height()), 4.0, 4.0);
+    painter.drawRoundedRect(QRectF(0.0, 0.0, size.width(), size.height()), 6.0, 6.0);
   }
 
   const QColor label_color(255, 255, 255, 170);
-  const double value_left = layout.padding + layout.label_width + layout.column_gap;
   for (std::size_t i = 0; i < rows.size(); ++i) {
-    const double top = layout.padding + layout.row_height * static_cast<double>(i);
-    painter.setFont(layout.label_font);
-    drawShadowedText(
-      painter, QRectF(layout.padding, top, layout.label_width + 1.0, layout.row_height),
-      Qt::AlignLeft | Qt::AlignVCenter, rows[i].label, label_color);
-    painter.setFont(layout.value_font);
-    drawShadowedText(
-      painter, QRectF(value_left, top, layout.value_width + 1.0, layout.row_height),
-      Qt::AlignLeft | Qt::AlignVCenter, rows[i].value.text, rows[i].value.color);
+    const auto & row = rows[i];
+    const double top = layout.rowTop(i);
+    // Before the first message nothing is lit, and the icon is gray.
+    const QColor & state_color = row.indicator.active || !row.indicator.note.isEmpty()
+                                   ? row.indicator.color
+                                   : state_colors::unknown;
+    if (layout.show_icons) {
+      const double icon_top = top + (layout.row_height - layout.icon_size) / 2.0;
+      drawIcon(
+        painter, row.icon, QRectF(layout.iconLeft(), icon_top, layout.icon_size, layout.icon_size),
+        state_color);
+    }
+    if (layout.show_labels) {
+      const QRectF label_rect(layout.labelLeft(), top, layout.label_width + 1.0, layout.row_height);
+      if (row.indicator.note.isEmpty()) {
+        painter.setFont(layout.label_font);
+        drawShadowedText(
+          painter, label_rect, Qt::AlignLeft | Qt::AlignVCenter, row.label, label_color);
+      } else {
+        // The note takes the place of the label, so that the list keeps its width.
+        painter.setFont(layout.note_font);
+        const QFontMetricsF note_metrics(layout.note_font);
+        drawShadowedText(
+          painter, label_rect, Qt::AlignLeft | Qt::AlignVCenter,
+          note_metrics.elidedText(row.indicator.note, Qt::ElideRight, label_rect.width()),
+          state_color);
+      }
+    }
+    drawOptions(painter, row, top, layout);
   }
 
   painter.restore();

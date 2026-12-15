@@ -16,7 +16,7 @@
 #define AUTOWARE_STATE_OVERLAY_DISPLAY_HPP_
 
 #include "integer_field_reader.hpp"
-#include "state_text.hpp"
+#include "state_indicator.hpp"
 
 #include <QSize>
 #include <QString>
@@ -76,14 +76,14 @@ private:
   void subscribe();
   void unsubscribe();
   /// @brief Stores the state of a row. It runs on the GUI thread, like every callback in RViz.
-  void setState(Row row, const StateText & state);
+  void setState(Row row, const Indicator & state);
 
   rclcpp::Node::SharedPtr node_;
   rviz_2d_overlay_plugins::OverlayObject::SharedPtr overlay_;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
   std::unique_ptr<IntegerFieldReader> driving_state_reader_;
 
-  std::array<std::optional<StateText>, ROW_COUNT> states_;
+  std::array<std::optional<Indicator>, ROW_COUNT> states_;
   bool needs_repaint_{true};
   QSize overlay_size_;
 
@@ -92,6 +92,8 @@ private:
   rviz_common::properties::IntProperty * offset_y_property_;
   rviz_common::properties::IntProperty * font_size_property_;
   rviz_common::properties::FloatProperty * background_alpha_property_;
+  rviz_common::properties::BoolProperty * show_icons_property_;
+  rviz_common::properties::BoolProperty * show_labels_property_;
   std::array<rviz_common::properties::BoolProperty *, ROW_COUNT> row_properties_{};
 };
 

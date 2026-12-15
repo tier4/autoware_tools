@@ -2,57 +2,64 @@
 
 RViz2 **display plugin** that overlays a compact list of the Autoware states on the 3D view.
 
-It shows what the Autoware State Panel, the Control Mode Display and the Driving Factor Panel show, in a fraction of their room. It has no buttons: use it when the states only need to be watched.
+It shows what the Autoware State Panel, the Control Mode Display and the Driving Factor Panel show, in a fraction of their room. It does not take mouse input: use it when the states only need to be watched.
 
 ## Usage
 
 1. Build the workspace with this package and source it before starting RViz2.
 2. In the Displays panel, select **Add** → **By display type** → **`AutowareStateOverlay`**.
 
-A row shows `-` until its first message has been received.
-
 ## Rows
 
-| Row          | Topic                                    | Type                                                         |
-| ------------ | ---------------------------------------- | ------------------------------------------------------------ |
-| Operation    | `/api/operation_mode/state`              | `autoware_adapi_v1_msgs/msg/OperationModeState`              |
-| Vehicle      | `/vehicle/status/control_mode`           | `autoware_vehicle_msgs/msg/ControlModeReport`                |
-| Driving      | `/planning/driving_factor`               | `lane_event_classifier_msgs/msg/DrivingFactor`               |
-| Route        | `/api/routing/state`                     | `autoware_adapi_v1_msgs/msg/RouteState`                      |
-| Localization | `/api/localization/initialization_state` | `autoware_adapi_v1_msgs/msg/LocalizationInitializationState` |
-| Motion       | `/api/motion/state`                      | `autoware_adapi_v1_msgs/msg/MotionState`                     |
-| MRM          | `/api/fail_safe/mrm_state`               | `autoware_adapi_v1_msgs/msg/MrmState`                        |
+Each row lists the options of a state, and the current one is lit like a selected radio button. The options do not change, so the overlay keeps its size while the states change.
 
-The color of a value tells how to read it:
+| Row          | Options                           | Topic                                    |
+| ------------ | --------------------------------- | ---------------------------------------- |
+| Operation    | `STOP` `AUTO` `LOCAL` `REMOTE`    | `/api/operation_mode/state`              |
+| Vehicle      | `AUTO` `MANUAL` `DISENG`          | `/vehicle/status/control_mode`           |
+| Driving      | `FOLLOW` `CHANGE` `ABORT` `CROSS` | `/planning/driving_factor`               |
+| Route        | `UNSET` `SET` `ARRIVED`           | `/api/routing/state`                     |
+| Localization | `UNINIT` `INIT..` `OK`            | `/api/localization/initialization_state` |
+| Motion       | `STOP` `START` `MOVE`             | `/api/motion/state`                      |
+| MRM          | `NORMAL` `OPER` `DONE` `FAIL`     | `/api/fail_safe/mrm_state`               |
 
-| Color  | Meaning                              | Examples                                    |
-| ------ | ------------------------------------ | ------------------------------------------- |
-| Green  | Working as intended                  | `AUTONOMOUS`, `INITIALIZED`, MRM `NORMAL`   |
-| White  | Normal, but not driving autonomously | `STOP`, `MANUAL`, `STOPPED`                 |
-| Yellow | About to change                      | `-> AUTONOMOUS` in a transition, `STARTING` |
-| Orange | Needs attention                      | `AUTONOMOUS (no control)`, `UNINITIALIZED`  |
-| Red    | Failure or emergency                 | MRM `OPERATING: EMERGENCY STOP`             |
-| Gray   | Not known                            | `-` before the first message, `UNKNOWN`     |
+The color of the lit option and of the icon tells how to read it:
 
-- **Operation** is followed by `(no control)` when Autoware has no control of the vehicle, e.g. after the driver took over. The mode is then not in effect.
-- **Motion** is `STARTING` while the vehicle waits for the start to be accepted.
-- **MRM** shows the behavior of the minimal risk maneuver, e.g. `OPERATING: EMERGENCY STOP`.
+| Color  | Meaning                              | Examples                                  |
+| ------ | ------------------------------------ | ----------------------------------------- |
+| Green  | Working as intended                  | Operation `AUTO`, Localization `OK`       |
+| White  | Normal, but not driving autonomously | Operation `STOP`, Vehicle `MANUAL`        |
+| Yellow | About to change                      | Operation in a transition, Motion `START` |
+| Orange | Needs attention                      | Vehicle `DISENG`, Localization `UNINIT`   |
+| Red    | Failure or emergency                 | MRM `OPER`, Driving `ABORT`               |
+| Gray   | Not known                            | Nothing lit before the first message      |
+
+What the options cannot show is noted in place of the name of the row, in the color of the state:
+
+- **Operation**: the lit mode is yellow while the operation mode changes to it. It is orange with `NO CTRL` while Autoware has no control of the vehicle, e.g. after the driver took over, because the mode is then not in effect.
+- **Vehicle**: `AUTO` is yellow with `STEER` or `VEL` while the vehicle is autonomous in one direction only, and `DISENG` is noted `NOT READY` when the vehicle is not ready.
+- **Route**: `SET` is yellow with `CHANGING` while the route is being replaced.
+- **Motion**: `START` waits for the start to be accepted.
+- **MRM**: the behavior of the minimal risk maneuver is noted, e.g. `E-STOP`, `C-STOP` or `PULL OVER`.
+- A value that is not known to this display, e.g. one that a newer message adds, lights nothing and is noted like `? 9`.
 
 ## Properties
 
-| Property                   | Description                                                              |
-| -------------------------- | ------------------------------------------------------------------------ |
-| Anchor, Offset X, Offset Y | Corner of the 3D view the list is attached to, and the distance from it. |
-| Font Size                  | Size of the text in pixels.                                              |
-| Background Alpha           | Opacity of the backdrop. `0` leaves only the text.                       |
-| Rows                       | Rows that are listed. A hidden row takes no room.                        |
+| Property                   | Description                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------ |
+| Anchor, Offset X, Offset Y | Corner of the 3D view the list is attached to, and the distance from it.                         |
+| Font Size                  | Size of the text in pixels. The icons and the options follow it.                                 |
+| Background Alpha           | Opacity of the backdrop. `0` leaves only the rows.                                               |
+| Show Icons                 | Show an icon in front of each row, in the color of its state.                                    |
+| Show Labels                | Show the name of each row. Without them the icons tell the rows apart, and the list is narrower. |
+| Rows                       | Rows that are listed. A hidden row takes no room.                                                |
 
-The overlay is as large as its text, so it covers as little of the 3D view as possible.
+The overlay is no larger than its content, so it covers as little of the 3D view as possible. The options of each row are stretched to the width of the widest row.
 
 ## Behavior
 
 - The states of the AD API are latched, so a display that is added while Autoware runs shows them right away.
-- The package does not depend on `lane_event_classifier_msgs`, so that it builds without lane_event_classifier. The message type of the driving state is loaded when the display is enabled. If it is not installed, the Driving row shows `N/A` and the Status property of the display says why.
+- The package does not depend on `lane_event_classifier_msgs`, so that it builds without lane_event_classifier. The message type of the driving state is loaded when the display is enabled. If it is not installed, the Driving row lights nothing, is noted `N/A`, and the Status property of the display says why.
 - The overlay does not take mouse input, so the camera can still be moved over it.
 
 ## ROS interfaces

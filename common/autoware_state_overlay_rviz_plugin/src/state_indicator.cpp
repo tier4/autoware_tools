@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "state_text.hpp"
+#include "state_indicator.hpp"
 
 #include <autoware_adapi_v1_msgs/msg/localization_initialization_state.hpp>
 #include <autoware_adapi_v1_msgs/msg/motion_state.hpp>
@@ -26,157 +26,209 @@ namespace autoware::state_overlay_rviz_plugin
 
 namespace
 {
-StateText unknownValue(const int64_t value)
+/// @brief A value that is not one of the known ones, e.g. one that a newer message adds: nothing
+/// is lit, and the value is noted.
+Indicator unknownValue(const int64_t value)
 {
-  return {QStringLiteral("UNKNOWN (%1)").arg(value), state_colors::unknown};
+  return {std::nullopt, state_colors::unknown, QStringLiteral("? %1").arg(value)};
+}
+
+/// @brief The value says that the state is not known: nothing is lit.
+Indicator notKnown()
+{
+  return {std::nullopt, state_colors::unknown, {}};
 }
 }  // namespace
 
-StateText noData()
+Indicator noData()
 {
-  return {QStringLiteral("-"), state_colors::unknown};
+  return notKnown();
 }
 
-StateText operationModeText(
+const QStringList & operationModeOptions()
+{
+  static const QStringList options = {"STOP", "AUTO", "LOCAL", "REMOTE"};
+  return options;
+}
+
+const QStringList & controlModeOptions()
+{
+  static const QStringList options = {"AUTO", "MANUAL", "DISENG"};
+  return options;
+}
+
+const QStringList & drivingStateOptions()
+{
+  static const QStringList options = {"FOLLOW", "CHANGE", "ABORT", "CROSS"};
+  return options;
+}
+
+const QStringList & routeStateOptions()
+{
+  static const QStringList options = {"UNSET", "SET", "ARRIVED"};
+  return options;
+}
+
+const QStringList & localizationStateOptions()
+{
+  static const QStringList options = {"UNINIT", "INIT..", "OK"};
+  return options;
+}
+
+const QStringList & motionStateOptions()
+{
+  static const QStringList options = {"STOP", "START", "MOVE"};
+  return options;
+}
+
+const QStringList & mrmStateOptions()
+{
+  static const QStringList options = {"NORMAL", "OPER", "DONE", "FAIL"};
+  return options;
+}
+
+Indicator operationModeIndicator(
   const uint8_t mode, const bool is_in_transition, const bool is_autoware_control_enabled)
 {
   using autoware_adapi_v1_msgs::msg::OperationModeState;
 
-  StateText result;
+  Indicator result;
   switch (mode) {
     case OperationModeState::STOP:
-      result = {QStringLiteral("STOP"), state_colors::neutral};
+      result = {0, state_colors::neutral, {}};
       break;
     case OperationModeState::AUTONOMOUS:
-      result = {QStringLiteral("AUTONOMOUS"), state_colors::good};
+      result = {1, state_colors::good, {}};
       break;
     case OperationModeState::LOCAL:
-      result = {QStringLiteral("LOCAL"), state_colors::info};
+      result = {2, state_colors::info, {}};
       break;
     case OperationModeState::REMOTE:
-      result = {QStringLiteral("REMOTE"), state_colors::info};
+      result = {3, state_colors::info, {}};
       break;
     case OperationModeState::UNKNOWN:
-      return {QStringLiteral("UNKNOWN"), state_colors::unknown};
+      return notKnown();
     default:
       return unknownValue(mode);
   }
 
   // The mode is the one that Autoware would use. Without control of the vehicle, e.g. after the
-  // driver took over, it is not in effect.
+  // driver took over, it is not in effect, which matters more than a transition.
   if (!is_autoware_control_enabled) {
-    return {result.text + QStringLiteral(" (no control)"), state_colors::warning};
-  }
-  if (is_in_transition) {
-    return {QStringLiteral("-> ") + result.text, state_colors::pending};
+    result.color = state_colors::warning;
+    result.note = QStringLiteral("NO CTRL");
+  } else if (is_in_transition) {
+    // The lit option is the mode that the transition leads to.
+    result.color = state_colors::pending;
   }
   return result;
 }
 
-StateText controlModeText(const uint8_t mode)
+Indicator controlModeIndicator(const uint8_t mode)
 {
   using autoware_vehicle_msgs::msg::ControlModeReport;
 
   switch (mode) {
     case ControlModeReport::AUTONOMOUS:
-      return {QStringLiteral("AUTONOMOUS"), state_colors::good};
+      return {0, state_colors::good, {}};
+    // Autonomous in one direction only.
     case ControlModeReport::AUTONOMOUS_STEER_ONLY:
-      return {QStringLiteral("STEER ONLY"), state_colors::pending};
+      return {0, state_colors::pending, QStringLiteral("STEER")};
     case ControlModeReport::AUTONOMOUS_VELOCITY_ONLY:
-      return {QStringLiteral("VELOCITY ONLY"), state_colors::pending};
+      return {0, state_colors::pending, QStringLiteral("VEL")};
     case ControlModeReport::MANUAL:
-      return {QStringLiteral("MANUAL"), state_colors::neutral};
+      return {1, state_colors::neutral, {}};
     case ControlModeReport::DISENGAGED:
-      return {QStringLiteral("DISENGAGED"), state_colors::warning};
+      return {2, state_colors::warning, {}};
     case ControlModeReport::NOT_READY:
-      return {QStringLiteral("NOT READY"), state_colors::warning};
+      return {2, state_colors::warning, QStringLiteral("NOT READY")};
     case ControlModeReport::NO_COMMAND:
-      return {QStringLiteral("NO COMMAND"), state_colors::unknown};
+      return notKnown();
     default:
       return unknownValue(mode);
   }
 }
 
-StateText drivingStateText(const int64_t state)
+Indicator drivingStateIndicator(const int64_t state)
 {
   // lane_event_classifier_msgs/msg/DrivingState. The package does not depend on it, so that it can
   // be built without lane_event_classifier, and the values are repeated here.
   switch (state) {
-    case 0:  // UNDEFINED
-      return {QStringLiteral("UNDEFINED"), state_colors::unknown};
     case 1:  // LANE_FOLLOWING
-      return {QStringLiteral("LANE FOLLOWING"), state_colors::good};
+      return {0, state_colors::good, {}};
     case 2:  // LANE_CHANGING
-      return {QStringLiteral("LANE CHANGING"), state_colors::pending};
+      return {1, state_colors::pending, {}};
     case 3:  // ABORTING_LANE_CHANGE
-      return {QStringLiteral("ABORTING LANE CHANGE"), state_colors::error};
+      return {2, state_colors::error, {}};
     case 4:  // INTENTIONAL_LANE_CROSSING
-      return {QStringLiteral("INTENTIONAL CROSSING"), state_colors::info};
+      return {3, state_colors::info, {}};
+    case 0:  // UNDEFINED
     case 6:  // UNKNOWN
-      return {QStringLiteral("UNKNOWN"), state_colors::unknown};
+      return notKnown();
     default:
       return unknownValue(state);
   }
 }
 
-StateText routeStateText(const uint16_t state)
+Indicator routeStateIndicator(const uint16_t state)
 {
   using autoware_adapi_v1_msgs::msg::RouteState;
 
   switch (state) {
     case RouteState::UNSET:
-      return {QStringLiteral("UNSET"), state_colors::neutral};
+      return {0, state_colors::neutral, {}};
     case RouteState::SET:
-      return {QStringLiteral("SET"), state_colors::good};
+      return {1, state_colors::good, {}};
     case RouteState::ARRIVED:
-      return {QStringLiteral("ARRIVED"), state_colors::info};
+      return {2, state_colors::info, {}};
     case RouteState::CHANGING:
-      return {QStringLiteral("CHANGING"), state_colors::pending};
+      // A route is set and is being replaced.
+      return {1, state_colors::pending, QStringLiteral("CHANGING")};
     case RouteState::UNKNOWN:
-      return {QStringLiteral("UNKNOWN"), state_colors::unknown};
+      return notKnown();
     default:
       return unknownValue(state);
   }
 }
 
-StateText localizationStateText(const uint16_t state)
+Indicator localizationStateIndicator(const uint16_t state)
 {
   using autoware_adapi_v1_msgs::msg::LocalizationInitializationState;
 
   switch (state) {
     case LocalizationInitializationState::UNINITIALIZED:
-      return {QStringLiteral("UNINITIALIZED"), state_colors::warning};
+      return {0, state_colors::warning, {}};
     case LocalizationInitializationState::INITIALIZING:
-      return {QStringLiteral("INITIALIZING"), state_colors::pending};
+      return {1, state_colors::pending, {}};
     case LocalizationInitializationState::INITIALIZED:
-      return {QStringLiteral("INITIALIZED"), state_colors::good};
+      return {2, state_colors::good, {}};
     case LocalizationInitializationState::UNKNOWN:
-      return {QStringLiteral("UNKNOWN"), state_colors::unknown};
+      return notKnown();
     default:
       return unknownValue(state);
   }
 }
 
-StateText motionStateText(const uint16_t state)
+Indicator motionStateIndicator(const uint16_t state)
 {
   using autoware_adapi_v1_msgs::msg::MotionState;
 
   switch (state) {
     case MotionState::STOPPED:
-      return {QStringLiteral("STOPPED"), state_colors::neutral};
+      return {0, state_colors::neutral, {}};
     case MotionState::STARTING:
       // The vehicle waits for the start to be accepted.
-      return {QStringLiteral("STARTING"), state_colors::pending};
+      return {1, state_colors::pending, {}};
     case MotionState::MOVING:
-      return {QStringLiteral("MOVING"), state_colors::good};
+      return {2, state_colors::good, {}};
     case MotionState::UNKNOWN:
-      return {QStringLiteral("UNKNOWN"), state_colors::unknown};
+      return notKnown();
     default:
       return unknownValue(state);
   }
 }
 
-StateText mrmStateText(const uint16_t state, const uint16_t behavior)
+Indicator mrmStateIndicator(const uint16_t state, const uint16_t behavior)
 {
   using autoware_adapi_v1_msgs::msg::MrmState;
 
@@ -185,33 +237,30 @@ StateText mrmStateText(const uint16_t state, const uint16_t behavior)
     case MrmState::NONE:
       break;
     case MrmState::EMERGENCY_STOP:
-      behavior_text = QStringLiteral("EMERGENCY STOP");
+      behavior_text = QStringLiteral("E-STOP");
       break;
     case MrmState::COMFORTABLE_STOP:
-      behavior_text = QStringLiteral("COMFORTABLE STOP");
+      behavior_text = QStringLiteral("C-STOP");
       break;
     case MrmState::PULL_OVER:
       behavior_text = QStringLiteral("PULL OVER");
       break;
     default:
-      behavior_text = QStringLiteral("BEHAVIOR %1").arg(behavior);
+      behavior_text = QStringLiteral("? %1").arg(behavior);
       break;
   }
-  const auto with_behavior = [&behavior_text](const QString & text) {
-    return behavior_text.isEmpty() ? text : text + QStringLiteral(": ") + behavior_text;
-  };
 
   switch (state) {
     case MrmState::NORMAL:
-      return {QStringLiteral("NORMAL"), state_colors::good};
+      return {0, state_colors::good, {}};
     case MrmState::MRM_OPERATING:
-      return {with_behavior(QStringLiteral("OPERATING")), state_colors::error};
+      return {1, state_colors::error, behavior_text};
     case MrmState::MRM_SUCCEEDED:
-      return {with_behavior(QStringLiteral("SUCCEEDED")), state_colors::warning};
+      return {2, state_colors::warning, behavior_text};
     case MrmState::MRM_FAILED:
-      return {with_behavior(QStringLiteral("FAILED")), state_colors::error};
+      return {3, state_colors::error, behavior_text};
     case MrmState::UNKNOWN:
-      return {QStringLiteral("UNKNOWN"), state_colors::unknown};
+      return notKnown();
     default:
       return unknownValue(state);
   }

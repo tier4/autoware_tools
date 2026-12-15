@@ -12,22 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef STATE_TEXT_HPP_
-#define STATE_TEXT_HPP_
+#ifndef STATE_INDICATOR_HPP_
+#define STATE_INDICATOR_HPP_
 
 #include <QColor>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
+#include <optional>
 
 namespace autoware::state_overlay_rviz_plugin
 {
 
-/// @brief Text of a state and the color it is shown in.
-struct StateText
+/// @brief Which of the options of a row is lit, like a radio button.
+///
+/// The options of a row are fixed, so the list keeps its size whatever the states are.
+struct Indicator
 {
-  QString text;
+  /// Index of the lit option, or std::nullopt if none applies, e.g. before the first message.
+  std::optional<int> active;
+  /// Color of the lit option, which tells how to read it.
   QColor color;
+  /// Short text that is shown instead of the name of the row, for what the options cannot show,
+  /// e.g. the behavior of an MRM. Usually empty.
+  QString note;
 };
 
 /// @brief Colors that say how a state is to be read. They stay visible on the dark backdrop.
@@ -49,30 +58,40 @@ const QColor unknown(144, 144, 144);
 const QColor info(79, 195, 247);
 }  // namespace state_colors
 
-/// @brief Text shown before a message has been received.
-StateText noData();
+/// @brief Indicator before a message has been received: nothing is lit.
+Indicator noData();
+
+/// @brief Options of the rows, in the order in which they are shown.
+const QStringList & operationModeOptions();
+const QStringList & controlModeOptions();
+const QStringList & drivingStateOptions();
+const QStringList & routeStateOptions();
+const QStringList & localizationStateOptions();
+const QStringList & motionStateOptions();
+const QStringList & mrmStateOptions();
 
 /// @param mode `autoware_adapi_v1_msgs/msg/OperationModeState` mode.
-StateText operationModeText(uint8_t mode, bool is_in_transition, bool is_autoware_control_enabled);
+Indicator operationModeIndicator(
+  uint8_t mode, bool is_in_transition, bool is_autoware_control_enabled);
 
 /// @param mode `autoware_vehicle_msgs/msg/ControlModeReport` mode.
-StateText controlModeText(uint8_t mode);
+Indicator controlModeIndicator(uint8_t mode);
 
 /// @param state `lane_event_classifier_msgs/msg/DrivingState` state.
-StateText drivingStateText(int64_t state);
+Indicator drivingStateIndicator(int64_t state);
 
 /// @param state `autoware_adapi_v1_msgs/msg/RouteState` state.
-StateText routeStateText(uint16_t state);
+Indicator routeStateIndicator(uint16_t state);
 
 /// @param state `autoware_adapi_v1_msgs/msg/LocalizationInitializationState` state.
-StateText localizationStateText(uint16_t state);
+Indicator localizationStateIndicator(uint16_t state);
 
 /// @param state `autoware_adapi_v1_msgs/msg/MotionState` state.
-StateText motionStateText(uint16_t state);
+Indicator motionStateIndicator(uint16_t state);
 
 /// @param state, behavior `autoware_adapi_v1_msgs/msg/MrmState` state and behavior.
-StateText mrmStateText(uint16_t state, uint16_t behavior);
+Indicator mrmStateIndicator(uint16_t state, uint16_t behavior);
 
 }  // namespace autoware::state_overlay_rviz_plugin
 
-#endif  // STATE_TEXT_HPP_
+#endif  // STATE_INDICATOR_HPP_
