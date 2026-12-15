@@ -36,6 +36,13 @@ if(BUILD_TESTING)
     geometry_msgs
     std_msgs
   )
+
+  ament_auto_add_gtest(test_line_graph_painter
+    test/test_line_graph_painter.cpp
+    src/line_graph_painter.cpp
+  )
+  target_include_directories(test_line_graph_painter PRIVATE src)
+  target_link_libraries(test_line_graph_painter ${QT_LIBRARIES})
 endif()
 
 ament_auto_package(

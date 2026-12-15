@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -30,6 +31,9 @@ namespace autoware::line_graph_overlay_rviz_plugin
 
 namespace
 {
+// Number of points of a line that are stroked in one go.
+constexpr int max_stroke_point_count = 33;
+
 struct ValueRange
 {
   double min;
@@ -127,6 +131,72 @@ void drawShadowedText(
   painter.setPen(color);
   painter.drawText(rect, flags, text);
 }
+
+/// @brief Thins out a line before it is drawn, without changing how it looks.
+///
+/// Far more samples than pixel columns fall into the time window of a high rate topic, and the cost
+/// of stroking a line grows with its number of points. Of the points that fall into one pixel
+/// column only the first, the lowest, the highest and the last are kept, so peaks stay visible.
+class ColumnDecimator
+{
+public:
+  explicit ColumnDecimator(QPolygonF & output) : output_(output) {}
+
+  /// @param point Point in pixel coordinates. Points must be added in order of x.
+  void add(const QPointF & point)
+  {
+    const double column = std::floor(point.x());
+    if (count_ > 0 && column == column_) {
+      if (point.y() < lowest_.y()) {
+        lowest_ = point;
+      }
+      if (point.y() > highest_.y()) {
+        highest_ = point;
+      }
+      last_ = point;
+      ++count_;
+      return;
+    }
+    flush();
+    column_ = column;
+    first_ = lowest_ = highest_ = last_ = point;
+    count_ = 1;
+  }
+
+  /// @brief Writes the points of the current column to the output.
+  void flush()
+  {
+    if (count_ == 0) {
+      return;
+    }
+    output_ << first_;
+    if (count_ > 2) {
+      const bool is_lowest_earlier = lowest_.x() <= highest_.x();
+      append(is_lowest_earlier ? lowest_ : highest_);
+      append(is_lowest_earlier ? highest_ : lowest_);
+    }
+    if (count_ > 1) {
+      append(last_);
+    }
+    count_ = 0;
+  }
+
+private:
+  void append(const QPointF & point)
+  {
+    if (output_.back() != point) {
+      output_ << point;
+    }
+  }
+
+  QPolygonF & output_;
+  double column_{0.0};
+  QPointF first_;
+  QPointF lowest_;
+  QPointF highest_;
+  QPointF last_;
+  std::size_t count_{0};
+};
 }  // namespace
 
 void drawLineGraph(
@@ -227,9 +297,13 @@ void drawLineGraph(
   painter.save();
   painter.setClipRect(plot);
   for (const auto & s : series) {
-    const QPen pen(s.color, style.line_width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    // Bevel joins are several times cheaper to stroke than round ones and look the same at the
+    // line widths used here.
+    const QPen pen(s.color, style.line_width, Qt::SolidLine, Qt::RoundCap, Qt::BevelJoin);
     QPolygonF segment;
+    ColumnDecimator decimator(segment);
     const auto flush = [&]() {
+      decimator.flush();
       if (segment.size() == 1) {
         const double radius = std::max(style.line_width, 1.5);
         painter.setPen(Qt::NoPen);
@@ -238,7 +312,12 @@ void drawLineGraph(
       } else if (segment.size() > 1) {
         painter.setPen(pen);
         painter.setBrush(Qt::NoBrush);
-        painter.drawPolyline(segment);
+        // Stroking one long line costs much more than stroking its pieces. The pieces share their
+        // end points, and the round caps of the opaque pen hide the seams.
+        for (int i = 0; i + 1 < segment.size(); i += max_stroke_point_count - 1) {
+          painter.drawPolyline(
+            segment.constData() + i, std::min(max_stroke_point_count, segment.size() - i));
+        }
       }
       segment.clear();
     };
@@ -258,10 +337,10 @@ void drawLineGraph(
       if (before_window) {
         const double ratio = (-time_window - before_window->x()) / (point.x() - before_window->x());
         const double edge_value = before_window->y() + ratio * (point.y() - before_window->y());
-        segment << QPointF(to_pixel_x(-time_window), to_pixel_y(edge_value));
+        decimator.add(QPointF(to_pixel_x(-time_window), to_pixel_y(edge_value)));
         before_window.reset();
       }
-      segment << QPointF(to_pixel_x(point.x()), to_pixel_y(point.y()));
+      decimator.add(QPointF(to_pixel_x(point.x()), to_pixel_y(point.y())));
     }
     flush();
   }

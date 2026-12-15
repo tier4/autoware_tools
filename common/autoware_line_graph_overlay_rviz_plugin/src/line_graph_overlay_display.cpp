@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -44,6 +45,8 @@ using rviz_common::properties::StatusProperty;
 constexpr int max_series_count = 8;
 constexpr std::size_t max_sample_count = 200000;
 constexpr auto maintenance_period = std::chrono::seconds(1);
+// The graph is repainted at least this often so that the legend and property changes show promptly.
+constexpr double max_repaint_period = 0.1;  // [s]
 // The fields of a received message are collected at most this often, to keep the callback cheap.
 constexpr auto field_scan_period = std::chrono::milliseconds(200);
 constexpr std::size_t max_known_field_count = 2000;
@@ -168,9 +171,7 @@ LineGraphOverlayDisplay::LineGraphOverlayDisplay()
 
 LineGraphOverlayDisplay::~LineGraphOverlayDisplay()
 {
-  for (const auto & series : series_) {
-    series->subscription.reset();
-  }
+  sources_.clear();
   if (overlay_) {
     overlay_->hide();
   }
@@ -217,8 +218,9 @@ void LineGraphOverlayDisplay::onEnable()
 
 void LineGraphOverlayDisplay::onDisable()
 {
+  sources_.clear();
   for (const auto & series : series_) {
-    unsubscribe(*series);
+    clearSamples(*series);
   }
   if (overlay_) {
     overlay_->hide();
@@ -245,16 +247,23 @@ void LineGraphOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   const auto wall_now = std::chrono::steady_clock::now();
   if (wall_now - last_maintenance_time_ >= maintenance_period) {
     last_maintenance_time_ = wall_now;
+    subscribeSources();
     for (std::size_t i = 0; i < series_.size(); ++i) {
-      if (!series_[i]->subscription) {
-        subscribe(series_[i]);
-      }
       updateStatus(*series_[i], i);
     }
   }
 
-  const double now = node_->now().seconds();
+  // The graph scrolls by one pixel per `time_window / width`, and it does not change visibly in
+  // less than that, so painting it on every frame would be wasted work for a long time window.
   const double time_window = time_window_property_->getFloat();
+  const std::chrono::duration<double> repaint_period(
+    std::min(time_window / std::max(overlay_->getTextureWidth(), 1u), max_repaint_period));
+  if (wall_now - last_paint_time_ < repaint_period) {
+    return;
+  }
+  last_paint_time_ = wall_now;
+
+  const double now = node_->now().seconds();
 
   std::vector<GraphSeries> graph;
   graph.reserve(series_.size());
@@ -317,6 +326,8 @@ void LineGraphOverlayDisplay::updateOverlayGeometry()
     is_right ? HorizontalAlignment::RIGHT : HorizontalAlignment::LEFT,
     is_bottom ? VerticalAlignment::BOTTOM : VerticalAlignment::TOP);
 
+  // A resized texture is empty, so it is painted on the next frame.
+  last_paint_time_ = {};
   queueRender();
 }
 
@@ -335,7 +346,6 @@ void LineGraphOverlayDisplay::updateSeriesCount()
   while (series_.size() > count) {
     const auto series = series_.back();
     series_.pop_back();
-    unsubscribe(*series);
     if (node_) {
       deleteStatus(seriesName(series_.size()));
     }
@@ -391,49 +401,86 @@ std::shared_ptr<LineGraphOverlayDisplay::Series> LineGraphOverlayDisplay::create
 
 void LineGraphOverlayDisplay::updateSeriesSources()
 {
-  for (std::size_t i = 0; i < series_.size(); ++i) {
-    const auto & series = series_[i];
-
+  for (const auto & series : series_) {
     const std::string topic_name = normalizeTopicName(series->topic->getStdString());
     if (topic_name != series->topic_name) {
-      unsubscribe(*series);
       series->topic_name = topic_name;
+      clearSamples(*series);
     }
 
     const std::string field_text = series->field->getStdString();
-    {
-      std::lock_guard<std::mutex> lock(series->mutex);
-      if (field_text != series->field_text) {
-        series->field_text = field_text;
-        series->path = parseFieldPath(field_text);
-        series->samples.clear();
-        series->last_value_valid = false;
-      }
+    std::lock_guard<std::mutex> lock(series->mutex);
+    if (field_text != series->field_text) {
+      series->field_text = field_text;
+      series->path = parseFieldPath(field_text);
+      series->samples.clear();
+      series->last_value_valid = false;
     }
+  }
 
-    if (!node_) {
-      continue;
-    }
-    if (isEnabled() && !series->subscription) {
-      subscribe(series);
-    }
-    updateStatus(*series, i);
+  if (!node_) {
+    return;
+  }
+  updateSources();
+  subscribeSources();
+  for (std::size_t i = 0; i < series_.size(); ++i) {
+    updateStatus(*series_[i], i);
   }
 }
 
-void LineGraphOverlayDisplay::subscribe(const std::shared_ptr<Series> & series)
+void LineGraphOverlayDisplay::updateSources()
 {
-  if (!node_ || series->topic_name.empty()) {
+  std::map<std::string, std::vector<std::shared_ptr<Series>>> series_of_topic;
+  if (isEnabled()) {
+    for (const auto & series : series_) {
+      if (!series->topic_name.empty()) {
+        series_of_topic[series->topic_name].push_back(series);
+      }
+    }
+  }
+
+  // Destroying a source ends its subscription.
+  for (auto it = sources_.begin(); it != sources_.end();) {
+    it = series_of_topic.count(it->first) == 0 ? sources_.erase(it) : std::next(it);
+  }
+  for (auto & [topic_name, series] : series_of_topic) {
+    auto & source = sources_[topic_name];
+    if (!source) {
+      source = std::make_shared<Source>();
+    }
+    std::lock_guard<std::mutex> lock(source->mutex);
+    source->series = std::move(series);
+  }
+}
+
+void LineGraphOverlayDisplay::subscribeSources()
+{
+  const bool is_any_waiting = std::any_of(
+    sources_.begin(), sources_.end(), [](const auto & item) { return !item.second->subscription; });
+  if (!is_any_waiting) {
     return;
   }
 
-  const auto topics = node_->get_topic_names_and_types();
-  const auto topic = topics.find(series->topic_name);
+  // Querying the ROS graph is not cheap in a large system, so one result serves all sources.
+  const TopicTypes topics = node_->get_topic_names_and_types();
+  for (const auto & [topic_name, source] : sources_) {
+    if (!source->subscription) {
+      subscribe(topic_name, source, topics);
+    }
+  }
+}
+
+void LineGraphOverlayDisplay::subscribe(
+  const std::string & topic_name, const std::shared_ptr<Source> & source_ptr,
+  const TopicTypes & topics)
+{
+  Source & source = *source_ptr;
+  const auto topic = topics.find(topic_name);
   if (topic == topics.end() || topic->second.empty()) {
     return;  // not advertised yet
   }
   const std::string & type = topic->second.front();
-  if (type == series->failed_type) {
+  if (type == source.failed_type) {
     return;
   }
 
@@ -441,17 +488,17 @@ void LineGraphOverlayDisplay::subscribe(const std::shared_ptr<Series> & series)
   try {
     reader = std::make_shared<MessageFieldReader>(type);
   } catch (const std::exception & e) {
-    series->failed_type = type;
-    series->error = "Cannot load the message type '" + type + "': " + e.what();
+    source.failed_type = type;
+    source.error = "Cannot load the message type '" + type + "': " + e.what();
     return;
   }
 
-  const std::weak_ptr<Series> weak_series = series;
+  const std::weak_ptr<Source> weak_source = source_ptr;
   const auto clock = node_->get_clock();
-  auto callback = [weak_series, reader,
+  auto callback = [weak_source, reader,
                    clock](std::shared_ptr<rclcpp::SerializedMessage> serialized) {
-    const auto series = weak_series.lock();
-    if (!series) {
+    const auto source = weak_source.lock();
+    if (!source) {
       return;
     }
 
@@ -459,68 +506,64 @@ void LineGraphOverlayDisplay::subscribe(const std::shared_ptr<Series> & series)
     try {
       message = reader->deserialize(*serialized);
     } catch (const std::exception & e) {
-      std::lock_guard<std::mutex> lock(series->mutex);
-      series->callback_error = e.what();
+      std::lock_guard<std::mutex> lock(source->mutex);
+      source->callback_error = e.what();
       return;
     }
     const double now = clock->now().seconds();
 
-    std::lock_guard<std::mutex> lock(series->mutex);
-    // A message without the value is stored as NaN so that the line is broken there.
-    double value = std::numeric_limits<double>::quiet_NaN();
-    if (series->path) {
-      value = reader->read(*message, *series->path).value_or(value);
+    std::lock_guard<std::mutex> lock(source->mutex);
+    source->callback_error.clear();
+
+    for (const auto & series : source->series) {
+      std::lock_guard<std::mutex> series_lock(series->mutex);
+      // A message without the value is stored as NaN so that the line is broken there.
+      double value = std::numeric_limits<double>::quiet_NaN();
+      if (series->path) {
+        value = reader->read(*message, *series->path).value_or(value);
+      }
+      // The clock went back, e.g. a rosbag was restarted.
+      if (!series->samples.empty() && now < series->samples.back().time) {
+        series->samples.clear();
+      }
+      if (series->samples.size() >= max_sample_count) {
+        series->samples.pop_front();
+      }
+      series->samples.push_back({now, value});
+      series->is_message_received = true;
+      series->last_value_valid = std::isfinite(value);
     }
-    // The clock went back, e.g. a rosbag was restarted.
-    if (!series->samples.empty() && now < series->samples.back().time) {
-      series->samples.clear();
-    }
-    if (series->samples.size() >= max_sample_count) {
-      series->samples.pop_front();
-    }
-    series->samples.push_back({now, value});
-    series->is_message_received = true;
-    series->last_value_valid = std::isfinite(value);
-    series->callback_error.clear();
 
     const auto wall_now = std::chrono::steady_clock::now();
     if (
-      wall_now - series->last_field_scan_time >= field_scan_period &&
-      series->known_fields.size() < max_known_field_count) {
-      series->last_field_scan_time = wall_now;
+      wall_now - source->last_field_scan_time >= field_scan_period &&
+      source->known_fields.size() < max_known_field_count) {
+      source->last_field_scan_time = wall_now;
       for (auto & field : reader->listNumericFields(message.get())) {
-        series->known_fields.insert(std::move(field));
+        source->known_fields.insert(std::move(field));
       }
     }
   };
 
   try {
     // Best effort is compatible with both reliable and best effort publishers.
-    series->subscription = node_->create_generic_subscription(
-      series->topic_name, type, rclcpp::QoS(rclcpp::KeepLast(10)).best_effort(), callback);
+    source.subscription = node_->create_generic_subscription(
+      topic_name, type, rclcpp::QoS(rclcpp::KeepLast(10)).best_effort(), callback);
   } catch (const std::exception & e) {
-    series->failed_type = type;
-    series->error = "Cannot subscribe to '" + series->topic_name + "': " + e.what();
+    source.failed_type = type;
+    source.error = "Cannot subscribe to '" + topic_name + "': " + e.what();
     return;
   }
-  series->reader = reader;
-  series->error.clear();
+  source.reader = reader;
+  source.error.clear();
 }
 
-void LineGraphOverlayDisplay::unsubscribe(Series & series)
+void LineGraphOverlayDisplay::clearSamples(Series & series)
 {
-  series.subscription.reset();
-  series.reader.reset();
-  series.failed_type.clear();
-  series.error.clear();
-
   std::lock_guard<std::mutex> lock(series.mutex);
   series.samples.clear();
   series.is_message_received = false;
   series.last_value_valid = false;
-  series.callback_error.clear();
-  series.known_fields.clear();
-  series.last_field_scan_time = {};
 }
 
 void LineGraphOverlayDisplay::updateStatus(Series & series, const std::size_t index)
@@ -531,21 +574,28 @@ void LineGraphOverlayDisplay::updateStatus(Series & series, const std::size_t in
     setStatus(StatusProperty::Warn, name, "Topic is not set.");
     return;
   }
-  if (!series.subscription) {
-    if (series.error.empty()) {
+  const auto source_it = sources_.find(series.topic_name);
+  if (source_it == sources_.end() || !source_it->second->subscription) {
+    if (source_it == sources_.end() || source_it->second->error.empty()) {
       setStatus(
         StatusProperty::Warn, name,
         QString("Waiting for topic '%1'.").arg(QString::fromStdString(series.topic_name)));
     } else {
-      setStatus(StatusProperty::Error, name, QString::fromStdString(series.error));
+      setStatus(StatusProperty::Error, name, QString::fromStdString(source_it->second->error));
     }
     return;
   }
+  Source & source = *source_it->second;
 
-  const QString type = QString::fromStdString(series.reader->typeName());
+  const QString type = QString::fromStdString(source.reader->typeName());
+  std::string callback_error;
+  {
+    std::lock_guard<std::mutex> lock(source.mutex);
+    callback_error = source.callback_error;
+  }
   std::lock_guard<std::mutex> lock(series.mutex);
-  if (!series.callback_error.empty()) {
-    setStatus(StatusProperty::Error, name, QString::fromStdString(series.callback_error));
+  if (!callback_error.empty()) {
+    setStatus(StatusProperty::Error, name, QString::fromStdString(callback_error));
   } else if (series.field_text.empty()) {
     setStatus(StatusProperty::Warn, name, "Field is not set. Pick one from the Field list.");
   } else if (!series.path) {
@@ -586,20 +636,23 @@ void LineGraphOverlayDisplay::fillFieldOptions(
     if (series->field != property) {
       continue;
     }
-    if (isEnabled() && !series->subscription) {
-      subscribe(series);
+    if (node_) {
+      subscribeSources();
     }
-    if (!series->reader) {
+    const auto source_it = sources_.find(series->topic_name);
+    if (source_it == sources_.end() || !source_it->second->reader) {
       return;
     }
+    Source & source = *source_it->second;
+
     std::vector<std::string> fields;
     {
-      std::lock_guard<std::mutex> lock(series->mutex);
-      fields.assign(series->known_fields.begin(), series->known_fields.end());
+      std::lock_guard<std::mutex> lock(source.mutex);
+      fields.assign(source.known_fields.begin(), source.known_fields.end());
     }
     if (fields.empty()) {
       // Nothing was received yet, so only the structure of the message type can be shown.
-      fields = series->reader->listNumericFields();
+      fields = source.reader->listNumericFields();
     }
     for (const auto & field : fields) {
       property->addOptionStd(field);

@@ -32,6 +32,7 @@
 
 #include <chrono>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -90,12 +91,8 @@ private:
     rviz_common::properties::FloatProperty * scale{nullptr};
     rviz_common::properties::ColorProperty * color{nullptr};
 
-    // Subscription state, only touched from the GUI thread.
-    std::string topic_name;   // topic the state below refers to
-    std::string failed_type;  // message type whose type support could not be loaded
-    std::string error;
-    std::shared_ptr<MessageFieldReader> reader;
-    rclcpp::GenericSubscription::SharedPtr subscription;
+    // Only touched from the GUI thread.
+    std::string topic_name;  // topic the samples below were read from
 
     // Shared with the subscription callback.
     std::mutex mutex;
@@ -104,6 +101,22 @@ private:
     std::deque<Sample> samples;
     bool is_message_received{false};
     bool last_value_valid{false};
+  };
+
+  /// @brief One subscribed topic. It is shared by the series that plot its fields, so a message
+  /// is received and deserialized once however many of its fields are plotted.
+  struct Source
+  {
+    // Only touched from the GUI thread.
+    std::string failed_type;  // message type whose type support could not be loaded
+    std::string error;
+    std::shared_ptr<MessageFieldReader> reader;
+    rclcpp::GenericSubscription::SharedPtr subscription;
+
+    // Shared with the subscription callback. This mutex is locked before Series::mutex, never the
+    // other way around.
+    std::mutex mutex;
+    std::vector<std::shared_ptr<Series>> series;
     // Numeric fields seen on the topic so far. Some fields only exist in some messages, e.g. a
     // metric that is published only while it applies.
     std::set<std::string> known_fields;
@@ -111,16 +124,26 @@ private:
     std::string callback_error;
   };
 
+  using TopicTypes = std::map<std::string, std::vector<std::string>>;
+
   std::shared_ptr<Series> createSeries(std::size_t index);
-  /// @brief Subscribes if the topic is currently advertised; otherwise it is retried in update().
-  void subscribe(const std::shared_ptr<Series> & series);
-  void unsubscribe(Series & series);
+  /// @brief Makes `sources_` match the topics of the series: one source per plotted topic.
+  void updateSources();
+  /// @brief Subscribes the sources whose topic is advertised by now. It is retried in update().
+  void subscribeSources();
+  void subscribe(
+    const std::string & topic_name, const std::shared_ptr<Source> & source_ptr,
+    const TopicTypes & topics);
+  /// @brief Forgets what was received for the series.
+  void clearSamples(Series & series);
   void updateStatus(Series & series, std::size_t index);
 
   rclcpp::Node::SharedPtr node_;
   rviz_2d_overlay_plugins::OverlayObject::SharedPtr overlay_;
   std::vector<std::shared_ptr<Series>> series_;
+  std::map<std::string, std::shared_ptr<Source>> sources_;
   std::chrono::steady_clock::time_point last_maintenance_time_{};
+  std::chrono::steady_clock::time_point last_paint_time_{};
 
   rviz_common::properties::EnumProperty * anchor_property_;
   rviz_common::properties::IntProperty * offset_x_property_;

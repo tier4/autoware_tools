@@ -59,11 +59,14 @@ The Status property of the display reports, for each series, whether the topic i
 - The line is broken where a message does not contain the value, for example while a metric is not published in the metric array.
 - The graph is cleared when the clock goes back, for example when a rosbag is restarted.
 - Topics are subscribed with best effort QoS, and subscriptions are retried every second until the topic appears.
+- A display subscribes to a topic once, however many of its fields are plotted, so a message is received and deserialized once.
+- Samples that fall into the same pixel column are drawn as one vertical stroke from the lowest to the highest of them. The drawing cost therefore does not grow with the topic rate, and a peak of a single sample stays visible.
+- The graph is repainted when it has scrolled by one pixel, and at least every 0.1 s.
 
 ## Limitations
 
 - The message package of the plotted topic must be sourced in the environment that starts RViz2.
-- The whole message is deserialized to read one field. Avoid plotting fields of large, high rate messages such as point clouds.
+- Every received message is deserialized in full, even to read a single field. Avoid plotting fields of large, high rate messages such as point clouds.
 - The backdrop can look more opaque than Background Alpha when other overlay displays are loaded. Overlay displays usually register the RViz overlay system once per display, and every overlay is then drawn once more per registration.
 
 ## ROS interfaces
