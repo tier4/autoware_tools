@@ -1,0 +1,7 @@
+<library path="autoware_state_overlay_rviz_plugin">
+  <class name="autoware_state_overlay_rviz_plugin/AutowareStateOverlay"
+    type="autoware::state_overlay_rviz_plugin::AutowareStateOverlayDisplay"
+    base_class_type="rviz_common::Display">
+    <description>Overlays a compact list of the Autoware states on the 3D view.</description>
+  </class>
+</library>
