@@ -148,7 +148,7 @@ LineGraphOverlayDisplay::LineGraphOverlayDisplay()
   height_property_->setMax(4096);
 
   time_window_property_ =
-    new FloatProperty("Time Window", 20.0, "Length of the time axis [s].", this);
+    new FloatProperty("Time Window", 10.0, "Length of the time axis [s].", this);
   time_window_property_->setMin(0.1);
 
   fix_y_min_property_ = new BoolProperty(
@@ -337,7 +337,13 @@ void LineGraphOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   for (const auto & series : series_) {
     GraphSeries graph_series;
     const QString label = series->label->getString();
-    graph_series.label = label.isEmpty() ? series->field->getString() : label;
+    if (!label.isEmpty()) {
+      graph_series.label = label;
+    } else if (series->derivative->getBool()) {
+      graph_series.label = QStringLiteral("d/dt ") + series->field->getString();
+    } else {
+      graph_series.label = series->field->getString();
+    }
     graph_series.color = series->color->getColor();
     graph_series.axis = static_cast<Axis>(series->axis->getOptionInt());
     const double scale = series->scale->getFloat();
@@ -490,6 +496,18 @@ std::shared_ptr<LineGraphOverlayDisplay::Series> LineGraphOverlayDisplay::create
     "Value axis that the line is plotted against. Use the right axis for a line of another unit "
     "or magnitude than the lines of the left axis.",
     series->group);
+  series->derivative = new BoolProperty(
+    "Derivative", false,
+    "Plot the rate of change of the field per second instead of the field, e.g. the jerk for an "
+    "acceleration. The time difference is taken from the stamp of the messages.",
+    series->group, SLOT(updateSeriesSources()), this);
+  series->derivative->setDisableChildrenIfFalse(true);
+  series->derivative_window = new FloatProperty(
+    "Window", 0.2,
+    "Time span over which the rate of change is taken [s]. A longer window gives a smoother line "
+    "that is delayed by half the window. 0 uses consecutive messages.",
+    series->derivative, SLOT(updateSeriesSources()), this);
+  series->derivative_window->setMin(0.0);
   series->label = new StringProperty(
     "Label", "", "Text shown in the legend. The field is used if this is empty.", series->group);
   series->scale = new FloatProperty(
@@ -517,13 +535,18 @@ void LineGraphOverlayDisplay::updateSeriesSources()
     }
 
     const std::string field_text = series->field->getStdString();
+    const bool is_derivative = series->derivative->getBool();
+    const double rate_window = series->derivative_window->getFloat();
     std::lock_guard<std::mutex> lock(series->mutex);
-    if (field_text != series->field_text) {
+    if (field_text != series->field_text || is_derivative != series->is_derivative) {
       series->field_text = field_text;
       series->path = parseFieldPath(field_text);
+      series->is_derivative = is_derivative;
+      series->rate_of_change.reset();
       series->samples.clear();
       series->last_value_valid = false;
     }
+    series->rate_window = rate_window;
   }
 
   if (!node_) {
@@ -619,6 +642,9 @@ void LineGraphOverlayDisplay::subscribe(
       return;
     }
     const double now = clock->now().seconds();
+    // RViz runs the callbacks of the messages that arrived since the last frame in one go, so the
+    // time of reception is the same for several messages and is no base for a rate of change.
+    const double stamp = reader->readStamp(*message).value_or(now);
 
     std::lock_guard<std::mutex> lock(source->mutex);
     source->callback_error.clear();
@@ -630,6 +656,16 @@ void LineGraphOverlayDisplay::subscribe(
       if (series->path) {
         value = reader->read(*message, *series->path).value_or(value);
       }
+      series->is_message_received = true;
+      series->last_value_valid = std::isfinite(value);
+      if (series->is_derivative) {
+        // Without a value the rate starts over and the line is broken like the one of the field.
+        const auto rate = series->rate_of_change.update(stamp, value, series->rate_window);
+        if (std::isfinite(value) && !rate) {
+          continue;  // the first message after a start has no rate
+        }
+        value = rate.value_or(std::numeric_limits<double>::quiet_NaN());
+      }
       // The clock went back, e.g. a rosbag was restarted.
       if (!series->samples.empty() && now < series->samples.back().time) {
         series->samples.clear();
@@ -638,8 +674,6 @@ void LineGraphOverlayDisplay::subscribe(
         series->samples.pop_front();
       }
       series->samples.push_back({now, value});
-      series->is_message_received = true;
-      series->last_value_valid = std::isfinite(value);
     }
 
     const auto wall_now = std::chrono::steady_clock::now();
@@ -670,6 +704,7 @@ void LineGraphOverlayDisplay::clearSamples(Series & series)
 {
   std::lock_guard<std::mutex> lock(series.mutex);
   series.samples.clear();
+  series.rate_of_change.reset();
   series.is_message_received = false;
   series.last_value_valid = false;
 }

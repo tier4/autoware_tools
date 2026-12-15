@@ -10,6 +10,7 @@ RViz2 **display plugin** that overlays a scrolling line graph of numeric topic f
 - The legend inside the graph shows the latest value of each line, and an optional title names the graph.
 - The time axis has labeled ticks, and horizontal lines can mark an upper and a lower limit.
 - A second value axis on the right side lets lines of different units share a graph.
+- A line can show the derivative of its field, such as the jerk for an acceleration.
 - All settings are stored in the RViz config.
 
 ## Usage
@@ -46,7 +47,7 @@ Integers and booleans are plotted as numbers. A string is plotted if it is entir
 | Title                                   | Text shown above the graph. No room is taken for it when it is empty.                    |
 | Anchor, Offset X, Offset Y              | Corner of the 3D view the graph is attached to, and the distance from it.                |
 | Width, Height                           | Size of the graph in pixels.                                                             |
-| Time Window                             | Length of the time axis in seconds.                                                      |
+| Time Window                             | Length of the time axis in seconds. 10 by default.                                       |
 | Fix Y Min (Y Min)                       | Use a fixed lower end of the left value axis. It follows the visible data when disabled. |
 | Fix Y Max (Y Max)                       | Use a fixed upper end of the left value axis. It follows the visible data when disabled. |
 | Right Axis: Fix Y Min, Fix Y Max        | The same for the right value axis.                                                       |
@@ -61,6 +62,7 @@ Integers and booleans are plotted as numbers. A string is plotted if it is entir
 | Series Count                            | Number of lines.                                                                         |
 | Series N: Topic, Field                  | Data source of the line.                                                                 |
 | Series N: Axis                          | Value axis that the line is plotted against, `Left` or `Right`.                          |
+| Series N: Derivative (Window)           | Plot the rate of change of the field per second, taken over the window.                  |
 | Series N: Label, Scale, Color           | Legend text (the field if empty), factor applied to the value, line color.               |
 
 The two ends of the value axis are fixed separately. For example, a time to collision is easier to read with only **Fix Y Min** enabled and **Y Min** set to `0`, so that the axis starts at zero and still adapts to the largest value.
@@ -75,6 +77,14 @@ Lines of different units or magnitudes, such as a velocity and a time to collisi
 - In the legend, a line of the right axis is marked with `(R)`.
 - When an axis has a single line, its tick labels are drawn in the color of that line.
 - The **Level** of a limit refers to the axis that is selected in its **Axis** property.
+
+### Derivative
+
+Enable **Derivative** of a series to plot the rate of change of its field per second instead of the field, for example the jerk for an acceleration or the acceleration for a velocity. To see both, plot the field in one series and its derivative in another one, on the other value axis.
+
+- The time difference is taken from the stamp of the messages, `header.stamp` or `stamp`. RViz handles the messages that arrived since the last frame in one go, so the time of reception is the same for several messages and cannot be used. It is only used for messages without a stamp, for which the derivative is unreliable.
+- **Window** is the time span over which the rate of change is taken, 0.2 s by default. The difference between consecutive messages amplifies the noise and the quantization of the value. A longer window gives a smoother line that is delayed by half the window. `0` uses consecutive messages.
+- **Scale** is applied to the derivative.
 
 The legend is drawn inside the graph and the title is optional, so the whole area is used for the graph when the **Title** is empty.
 

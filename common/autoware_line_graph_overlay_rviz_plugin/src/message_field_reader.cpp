@@ -414,6 +414,18 @@ MessageFieldReader::MessageFieldReader(const std::string & type_name) : type_nam
   type_support->members = static_cast<const MessageMembers *>(introspection_handle->data);
 
   type_support_ = std::move(type_support);
+
+  const std::vector<std::string> fields = listNumericFields();
+  const auto has_field = [&fields](const std::string & field) {
+    return std::find(fields.begin(), fields.end(), field) != fields.end();
+  };
+  for (const std::string stamp : {"header.stamp", "stamp"}) {
+    if (has_field(stamp + ".sec") && has_field(stamp + ".nanosec")) {
+      stamp_sec_path_ = parseFieldPath(stamp + ".sec");
+      stamp_nanosec_path_ = parseFieldPath(stamp + ".nanosec");
+      break;
+    }
+  }
 }
 
 std::shared_ptr<const MessageFieldReader::Message> MessageFieldReader::deserialize(
@@ -499,6 +511,19 @@ std::optional<double> MessageFieldReader::read(
 
   // The path ended on a message, not on a value.
   return std::nullopt;
+}
+
+std::optional<double> MessageFieldReader::readStamp(const Message & message) const
+{
+  if (!stamp_sec_path_ || !stamp_nanosec_path_) {
+    return std::nullopt;
+  }
+  const auto sec = read(message, *stamp_sec_path_);
+  const auto nanosec = read(message, *stamp_nanosec_path_);
+  if (!sec || !nanosec || (*sec == 0.0 && *nanosec == 0.0)) {
+    return std::nullopt;
+  }
+  return *sec + *nanosec * 1e-9;
 }
 
 std::vector<std::string> MessageFieldReader::listNumericFields(const Message * sample) const

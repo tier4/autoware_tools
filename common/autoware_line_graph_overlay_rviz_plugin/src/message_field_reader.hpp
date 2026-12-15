@@ -82,6 +82,13 @@ public:
   /// Without it only the static structure is listed and arrays are shown as `[0]`.
   std::vector<std::string> listNumericFields(const Message * sample = nullptr) const;
 
+  /// @brief Returns the time stamp of the message in seconds.
+  ///
+  /// It is `header.stamp`, or `stamp` for a message without a header.
+  /// @return std::nullopt if the message type has neither, or if the stamp is zero, which is what
+  /// a publisher leaves behind when it does not fill the stamp in.
+  std::optional<double> readStamp(const Message & message) const;
+
   const std::string & typeName() const { return type_name_; }
 
 private:
@@ -89,6 +96,9 @@ private:
 
   std::string type_name_;
   std::shared_ptr<const TypeSupport> type_support_;
+  // Both are set if the message type has a stamp.
+  std::optional<FieldPath> stamp_sec_path_;
+  std::optional<FieldPath> stamp_nanosec_path_;
 };
 
 }  // namespace autoware::line_graph_overlay_rviz_plugin

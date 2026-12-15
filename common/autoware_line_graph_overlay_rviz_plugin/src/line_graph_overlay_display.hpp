@@ -17,6 +17,7 @@
 
 #ifndef Q_MOC_RUN
 #include "message_field_reader.hpp"
+#include "rate_of_change.hpp"
 
 #include <QColor>
 #include <QString>
@@ -99,6 +100,8 @@ private:
     rviz_common::properties::EditableEnumProperty * topic{nullptr};
     rviz_common::properties::EditableEnumProperty * field{nullptr};
     rviz_common::properties::EnumProperty * axis{nullptr};
+    rviz_common::properties::BoolProperty * derivative{nullptr};
+    rviz_common::properties::FloatProperty * derivative_window{nullptr};
     rviz_common::properties::StringProperty * label{nullptr};
     rviz_common::properties::FloatProperty * scale{nullptr};
     rviz_common::properties::ColorProperty * color{nullptr};
@@ -110,6 +113,10 @@ private:
     std::mutex mutex;
     std::string field_text;  // text `path` was parsed from
     std::optional<FieldPath> path;
+    // If set, the rate of change of the field is plotted instead of the field.
+    bool is_derivative{false};
+    double rate_window{0.0};  // [s], time span over which the rate of change is taken
+    RateOfChange rate_of_change;
     std::deque<Sample> samples;
     bool is_message_received{false};
     bool last_value_valid{false};

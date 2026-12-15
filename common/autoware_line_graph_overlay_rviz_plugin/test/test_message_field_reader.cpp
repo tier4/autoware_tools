@@ -20,6 +20,7 @@
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float32_multi_array.hpp>
+#include <std_msgs/msg/header.hpp>
 
 #include <gtest/gtest.h>
 
@@ -188,6 +189,40 @@ TEST(MessageFieldReader, ConvertsBooleans)
   const auto message = roundTrip(reader, flag);
 
   EXPECT_DOUBLE_EQ(read(reader, *message, "data").value(), 1.0);
+}
+
+TEST(MessageFieldReader, ReadsStampOfHeader)
+{
+  const MessageFieldReader reader("geometry_msgs/msg/TwistStamped");
+  geometry_msgs::msg::TwistStamped message;
+  message.header.stamp.sec = 1700000000;
+  message.header.stamp.nanosec = 250000000;
+
+  const auto stamp = reader.readStamp(*roundTrip(reader, message));
+  ASSERT_TRUE(stamp);
+  EXPECT_NEAR(*stamp, 1700000000.25, 1e-6);
+}
+
+TEST(MessageFieldReader, ReadsStampOfMessageWithoutHeader)
+{
+  const MessageFieldReader reader("std_msgs/msg/Header");
+  std_msgs::msg::Header message;
+  message.stamp.sec = 12;
+  message.stamp.nanosec = 500000000;
+
+  const auto stamp = reader.readStamp(*roundTrip(reader, message));
+  ASSERT_TRUE(stamp);
+  EXPECT_NEAR(*stamp, 12.5, 1e-9);
+}
+
+TEST(MessageFieldReader, HasNoStampIfItIsMissingOrNotSet)
+{
+  const MessageFieldReader unstamped_reader("std_msgs/msg/Bool");
+  EXPECT_FALSE(unstamped_reader.readStamp(*roundTrip(unstamped_reader, std_msgs::msg::Bool())));
+
+  // A publisher that does not fill the stamp in leaves it at zero.
+  const MessageFieldReader reader("geometry_msgs/msg/TwistStamped");
+  EXPECT_FALSE(reader.readStamp(*roundTrip(reader, geometry_msgs::msg::TwistStamped())));
 }
 
 TEST(MessageFieldReader, ThrowsForUnknownTypes)

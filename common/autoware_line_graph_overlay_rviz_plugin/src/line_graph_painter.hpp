@@ -60,7 +60,7 @@ struct GraphStyle
   /// Text shown above the plot. No row is taken for it if it is empty.
   QString title;
   /// Length of the time axis in seconds.
-  double time_window{20.0};
+  double time_window{10.0};
   /// Opacity of the dark backdrop; 0 draws only the lines, axes and labels.
   double background_alpha{0.3};
   double line_width{2.0};

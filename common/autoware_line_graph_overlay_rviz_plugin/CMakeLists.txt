@@ -37,6 +37,11 @@ if(BUILD_TESTING)
     std_msgs
   )
 
+  ament_auto_add_gtest(test_rate_of_change
+    test/test_rate_of_change.cpp
+  )
+  target_include_directories(test_rate_of_change PRIVATE src)
+
   ament_auto_add_gtest(test_line_graph_painter
     test/test_line_graph_painter.cpp
     src/line_graph_painter.cpp
