@@ -17,9 +17,13 @@
 
 #include "integer_field_reader.hpp"
 #include "state_indicator.hpp"
+#include "state_list_painter.hpp"
 
+#include <QPointF>
+#include <QRectF>
 #include <QSize>
 #include <QString>
+#include <QWindow>
 #include <rclcpp/rclcpp.hpp>
 #include <rviz_2d_overlay_plugins/overlay_utils.hpp>
 #include <rviz_common/display.hpp>
@@ -27,6 +31,11 @@
 #include <rviz_common/properties/enum_property.hpp>
 #include <rviz_common/properties/float_property.hpp>
 #include <rviz_common/properties/int_property.hpp>
+
+#include <autoware_adapi_v1_msgs/msg/response_status.hpp>
+#include <autoware_adapi_v1_msgs/srv/accept_start.hpp>
+#include <autoware_adapi_v1_msgs/srv/change_operation_mode.hpp>
+#include <autoware_adapi_v1_msgs/srv/clear_route.hpp>
 
 #include <array>
 #include <cstddef>
@@ -40,7 +49,8 @@ namespace autoware::state_overlay_rviz_plugin
 /// @brief Overlays a compact list of the Autoware states on the RViz 3D view.
 ///
 /// It shows what the Autoware State Panel, the Control Mode Display and the Driving Factor Panel
-/// show, without their buttons and in a fraction of their room.
+/// show in a fraction of their room. Some options can be clicked to request a state, e.g. AUTO of
+/// the operation mode.
 class AutowareStateOverlayDisplay : public rviz_common::Display
 {
   Q_OBJECT
@@ -51,6 +61,9 @@ public:
 
   void update(float wall_dt, float ros_dt) override;
   void reset() override;
+  /// @brief Takes the clicks on the clickable options of the overlay from the 3D view. Other mouse
+  /// input is left to the 3D view, e.g. to move the camera.
+  bool eventFilter(QObject * watched, QEvent * event) override;
 
 protected:
   void onInitialize() override;
@@ -73,8 +86,23 @@ private:
     ROW_COUNT
   };
 
+  /// @brief Request that a click on an option makes.
+  enum class Command { NONE, STOP, AUTONOMOUS, LOCAL, REMOTE, CLEAR_ROUTE, ACCEPT_START };
+
   void subscribe();
   void unsubscribe();
+  /// @brief Rows that are shown and the style they are drawn in, from the properties and states.
+  void buildList();
+  Command commandOf(const OptionIndex & option) const;
+  void send(Command command);
+  /// @brief Reports the response to a request in the Status property of the display.
+  void reportResponse(
+    const QString & request, const autoware_adapi_v1_msgs::msg::ResponseStatus & status);
+  /// @brief Position of the overlay in the coordinates of the mouse events of the 3D view.
+  QRectF overlayRect() const;
+  /// @brief Clickable option under `position` of the 3D view, if any.
+  std::optional<OptionIndex> clickableOptionAt(const QPointF & position) const;
+  void setHovered(const std::optional<OptionIndex> & option);
   /// @brief Stores the state of a row. It runs on the GUI thread, like every callback in RViz.
   void setState(Row row, const Indicator & state);
 
@@ -87,6 +115,22 @@ private:
   bool needs_repaint_{true};
   QSize overlay_size_;
 
+  // What is drawn, which the clicks are matched against.
+  std::vector<StateRow> rows_;
+  std::vector<Row> row_kinds_;
+  StateListStyle style_;
+
+  // Window of the 3D view, which receives its mouse input.
+  QWindow * render_window_{nullptr};
+  std::optional<OptionIndex> pressed_;
+
+  rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr client_stop_;
+  rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr client_autonomous_;
+  rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr client_local_;
+  rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr client_remote_;
+  rclcpp::Client<autoware_adapi_v1_msgs::srv::ClearRoute>::SharedPtr client_clear_route_;
+  rclcpp::Client<autoware_adapi_v1_msgs::srv::AcceptStart>::SharedPtr client_accept_start_;
+
   rviz_common::properties::EnumProperty * anchor_property_;
   rviz_common::properties::IntProperty * offset_x_property_;
   rviz_common::properties::IntProperty * offset_y_property_;
@@ -94,6 +138,7 @@ private:
   rviz_common::properties::FloatProperty * background_alpha_property_;
   rviz_common::properties::BoolProperty * show_icons_property_;
   rviz_common::properties::BoolProperty * show_labels_property_;
+  rviz_common::properties::BoolProperty * accept_clicks_property_;
   std::array<rviz_common::properties::BoolProperty *, ROW_COUNT> row_properties_{};
 };
 

@@ -18,11 +18,14 @@
 #include "state_indicator.hpp"
 
 #include <QPainter>
+#include <QPointF>
 #include <QRectF>
 #include <QSize>
 #include <QString>
 #include <QStringList>
 
+#include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace autoware::state_overlay_rviz_plugin
@@ -46,6 +49,21 @@ struct StateRow
   QString label;
   QStringList options;
   Indicator indicator;
+  /// Whether each option can be clicked, by index. Missing entries are not clickable.
+  std::vector<bool> clickable{};
+};
+
+/// @brief An option of a row of the list.
+struct OptionIndex
+{
+  std::size_t row;
+  int option;
+
+  bool operator==(const OptionIndex & other) const
+  {
+    return row == other.row && option == other.option;
+  }
+  bool operator!=(const OptionIndex & other) const { return !(*this == other); }
 };
 
 struct StateListStyle
@@ -57,6 +75,8 @@ struct StateListStyle
   bool show_icons{true};
   /// Without the labels the icons tell the rows apart, which makes the list narrower.
   bool show_labels{true};
+  /// Option under the mouse pointer. It is highlighted if it is clickable.
+  std::optional<OptionIndex> hovered{};
 };
 
 /// @brief Size in pixels that drawStateList() needs for `rows`, so that the overlay is no larger
@@ -71,6 +91,11 @@ QSize measureStateList(const std::vector<StateRow> & rows, const StateListStyle 
 /// stretched to the width of the widest row.
 void drawStateList(
   QPainter & painter, const std::vector<StateRow> & rows, const StateListStyle & style);
+
+/// @brief Returns the option at `point`, in the coordinates in which drawStateList() draws, or
+/// std::nullopt if there is none.
+std::optional<OptionIndex> hitTestStateList(
+  const std::vector<StateRow> & rows, const StateListStyle & style, const QPointF & point);
 
 /// @brief Draws `icon` as a line drawing in `color` that fills `box`, which should be square.
 void drawIcon(QPainter & painter, Icon icon, const QRectF & box, const QColor & color);

@@ -16,11 +16,20 @@
 
 #include "state_list_painter.hpp"
 
+#include <QEvent>
 #include <QImage>
+#include <QMainWindow>
+#include <QMouseEvent>
 #include <QPainter>
 #include <rviz_common/display_context.hpp>
+#include <rviz_common/render_panel.hpp>
 #include <rviz_common/ros_integration/ros_node_abstraction_iface.hpp>
+#include <rviz_common/window_manager_interface.hpp>
 #include <rviz_rendering/render_system.hpp>
+// The header uses the Qt keyword `slots`, which this package turns off with QT_NO_KEYWORDS.
+#define slots Q_SLOTS
+#include <rviz_rendering/render_window.hpp>
+#undef slots
 
 #include <autoware_adapi_v1_msgs/msg/localization_initialization_state.hpp>
 #include <autoware_adapi_v1_msgs/msg/motion_state.hpp>
@@ -123,6 +132,12 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
   show_icons_property_ = new BoolProperty(
     "Show Icons", true, "Show an icon in front of each row, in the color of its value.", this,
     SLOT(requestRepaint()), this);
+  accept_clicks_property_ = new BoolProperty(
+    "Accept Clicks", true,
+    "Request a state by a click on its option: STOP, AUTO, LOCAL and REMOTE of the operation mode, "
+    "UNSET of the route to clear it, and START of the motion to accept the start. The clickable "
+    "options have a brighter outline.",
+    this, SLOT(requestRepaint()), this);
   show_labels_property_ = new BoolProperty(
     "Show Labels", true,
     "Show the name of each row. Without the names the icons tell the rows apart, and the list is "
@@ -139,6 +154,10 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
 
 AutowareStateOverlayDisplay::~AutowareStateOverlayDisplay()
 {
+  if (render_window_) {
+    render_window_->removeEventFilter(this);
+    render_window_->unsetCursor();
+  }
   unsubscribe();
   if (overlay_) {
     overlay_->hide();
@@ -167,6 +186,22 @@ void AutowareStateOverlayDisplay::onInitialize()
   overlay_->updateTextureSize(overlay_size_.width(), overlay_size_.height());
   updateOverlayGeometry();
   overlay_->hide();
+
+  // The 3D view is the render panel in the middle of the main window. Its mouse input arrives at
+  // its render window, before the render panel passes it on to the tools and the view controller.
+  auto * main_window = dynamic_cast<QMainWindow *>(
+    context_->getWindowManager() ? context_->getWindowManager()->getParentWindow() : nullptr);
+  auto * render_panel = main_window && main_window->centralWidget()
+                          ? main_window->centralWidget()->findChild<rviz_common::RenderPanel *>()
+                          : nullptr;
+  render_window_ = render_panel ? render_panel->getRenderWindow() : nullptr;
+  if (render_window_) {
+    render_window_->installEventFilter(this);
+  } else {
+    setStatus(
+      StatusProperty::Warn, "Clicks",
+      "The 3D view is not found, so the options cannot be clicked.");
+  }
 }
 
 void AutowareStateOverlayDisplay::onEnable()
@@ -180,6 +215,11 @@ void AutowareStateOverlayDisplay::onEnable()
 
 void AutowareStateOverlayDisplay::onDisable()
 {
+  pressed_.reset();
+  if (render_window_ && style_.hovered) {
+    style_.hovered.reset();
+    render_window_->unsetCursor();
+  }
   unsubscribe();
   if (overlay_) {
     overlay_->hide();
@@ -206,6 +246,18 @@ void AutowareStateOverlayDisplay::subscribe()
   using autoware_vehicle_msgs::msg::ControlModeReport;
 
   // The callbacks run on the GUI thread, because RViz spins its node from the render loop.
+  using autoware_adapi_v1_msgs::srv::AcceptStart;
+  using autoware_adapi_v1_msgs::srv::ChangeOperationMode;
+  using autoware_adapi_v1_msgs::srv::ClearRoute;
+  client_stop_ = node_->create_client<ChangeOperationMode>("/api/operation_mode/change_to_stop");
+  client_autonomous_ =
+    node_->create_client<ChangeOperationMode>("/api/operation_mode/change_to_autonomous");
+  client_local_ = node_->create_client<ChangeOperationMode>("/api/operation_mode/change_to_local");
+  client_remote_ =
+    node_->create_client<ChangeOperationMode>("/api/operation_mode/change_to_remote");
+  client_clear_route_ = node_->create_client<ClearRoute>("/api/routing/clear_route");
+  client_accept_start_ = node_->create_client<AcceptStart>("/api/motion/accept_start");
+
   subscriptions_.push_back(node_->create_subscription<OperationModeState>(
     "/api/operation_mode/state", api_qos, [this](const OperationModeState::ConstSharedPtr msg) {
       setState(
@@ -261,6 +313,12 @@ void AutowareStateOverlayDisplay::unsubscribe()
 {
   subscriptions_.clear();
   driving_state_reader_.reset();
+  client_stop_.reset();
+  client_autonomous_.reset();
+  client_local_.reset();
+  client_remote_.reset();
+  client_clear_route_.reset();
+  client_accept_start_.reset();
 }
 
 void AutowareStateOverlayDisplay::setState(const Row row, const Indicator & state)
@@ -302,33 +360,50 @@ void AutowareStateOverlayDisplay::updateOverlayGeometry()
   queueRender();
 }
 
+void AutowareStateOverlayDisplay::buildList()
+{
+  rows_.clear();
+  row_kinds_.clear();
+  const bool accept_clicks = accept_clicks_property_->getBool() && render_window_;
+  for (std::size_t i = 0; i < ROW_COUNT; ++i) {
+    if (!row_properties_[i]->getBool()) {
+      continue;
+    }
+    const auto row = static_cast<Row>(i);
+    StateRow state_row{
+      row_definitions[i].icon, row_definitions[i].label, row_definitions[i].options(),
+      states_[i].value_or(noData())};
+    row_kinds_.push_back(row);
+    rows_.push_back(state_row);
+    if (accept_clicks) {
+      auto & clickable = rows_.back().clickable;
+      for (int option = 0; option < state_row.options.size(); ++option) {
+        clickable.push_back(commandOf({rows_.size() - 1, option}) != Command::NONE);
+      }
+    }
+  }
+
+  const auto hovered = style_.hovered;
+  style_ = StateListStyle{};
+  style_.font_size = font_size_property_->getInt();
+  style_.background_alpha = background_alpha_property_->getFloat();
+  style_.show_icons = show_icons_property_->getBool();
+  // A row needs either its icon or its name to be told apart from the others.
+  style_.show_labels = show_labels_property_->getBool() || !style_.show_icons;
+  style_.hovered = hovered;
+}
+
 void AutowareStateOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
 {
   if (!overlay_ || !needs_repaint_) {
     return;
   }
+  buildList();
 
-  std::vector<StateRow> rows;
-  for (std::size_t i = 0; i < ROW_COUNT; ++i) {
-    if (row_properties_[i]->getBool()) {
-      rows.push_back(
-        {row_definitions[i].icon, row_definitions[i].label, row_definitions[i].options(),
-         states_[i].value_or(noData())});
-    }
-  }
-  StateListStyle style;
-  style.font_size = font_size_property_->getInt();
-  style.background_alpha = background_alpha_property_->getFloat();
-  style.show_icons = show_icons_property_->getBool();
-  // A row needs either its icon or its name to be told apart from the others.
-  style.show_labels = show_labels_property_->getBool() || !style.show_icons;
-
-  // The overlay is as large as its text, so it covers as little of the view as possible.
-  const QSize size = measureStateList(rows, style).expandedTo(QSize(1, 1));
+  // The overlay is as large as its content, so it covers as little of the view as possible.
+  const QSize size = measureStateList(rows_, style_).expandedTo(QSize(1, 1));
   if (size != overlay_size_) {
     overlay_size_ = size;
-    // A texture that replaces the one of a visible overlay does not show until the overlay is
-    // shown again.
     overlay_->updateTextureSize(size.width(), size.height());
     updateOverlayGeometry();
   }
@@ -342,7 +417,206 @@ void AutowareStateOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   QImage image = buffer.getQImage(*overlay_);
   image.fill(Qt::transparent);
   QPainter painter(&image);
-  drawStateList(painter, rows, style);
+  drawStateList(painter, rows_, style_);
+}
+
+AutowareStateOverlayDisplay::Command AutowareStateOverlayDisplay::commandOf(
+  const OptionIndex & option) const
+{
+  if (option.row >= row_kinds_.size()) {
+    return Command::NONE;
+  }
+  // The indices are those of the options in state_indicator.cpp.
+  switch (row_kinds_[option.row]) {
+    case OPERATION_MODE: {
+      constexpr Command commands[] = {
+        Command::STOP, Command::AUTONOMOUS, Command::LOCAL, Command::REMOTE};
+      return option.option >= 0 && option.option < 4 ? commands[option.option] : Command::NONE;
+    }
+    case ROUTE:
+      return option.option == 0 ? Command::CLEAR_ROUTE : Command::NONE;  // UNSET
+    case MOTION:
+      return option.option == 1 ? Command::ACCEPT_START : Command::NONE;  // START
+    default:
+      return Command::NONE;
+  }
+}
+
+void AutowareStateOverlayDisplay::send(const Command command)
+{
+  using autoware_adapi_v1_msgs::srv::AcceptStart;
+  using autoware_adapi_v1_msgs::srv::ChangeOperationMode;
+  using autoware_adapi_v1_msgs::srv::ClearRoute;
+
+  // The responses are handled on the GUI thread, like the messages.
+  const auto change_operation_mode =
+    [this](const rclcpp::Client<ChangeOperationMode>::SharedPtr & client, const QString & request) {
+      if (!client || !client->service_is_ready()) {
+        setStatus(StatusProperty::Error, "Request", request + ": the service is not available.");
+        return;
+      }
+      client->async_send_request(
+        std::make_shared<ChangeOperationMode::Request>(),
+        [this, request](rclcpp::Client<ChangeOperationMode>::SharedFuture future) {
+          reportResponse(request, future.get()->status);
+        });
+    };
+
+  switch (command) {
+    case Command::STOP:
+      change_operation_mode(client_stop_, "Change to STOP");
+      break;
+    case Command::AUTONOMOUS:
+      change_operation_mode(client_autonomous_, "Change to AUTONOMOUS");
+      break;
+    case Command::LOCAL:
+      change_operation_mode(client_local_, "Change to LOCAL");
+      break;
+    case Command::REMOTE:
+      change_operation_mode(client_remote_, "Change to REMOTE");
+      break;
+    case Command::CLEAR_ROUTE: {
+      const QString request = "Clear the route";
+      if (!client_clear_route_ || !client_clear_route_->service_is_ready()) {
+        setStatus(StatusProperty::Error, "Request", request + ": the service is not available.");
+        break;
+      }
+      client_clear_route_->async_send_request(
+        std::make_shared<ClearRoute::Request>(),
+        [this, request](rclcpp::Client<ClearRoute>::SharedFuture future) {
+          reportResponse(request, future.get()->status);
+        });
+      break;
+    }
+    case Command::ACCEPT_START: {
+      const QString request = "Accept the start";
+      if (!client_accept_start_ || !client_accept_start_->service_is_ready()) {
+        setStatus(StatusProperty::Error, "Request", request + ": the service is not available.");
+        break;
+      }
+      client_accept_start_->async_send_request(
+        std::make_shared<AcceptStart::Request>(),
+        [this, request](rclcpp::Client<AcceptStart>::SharedFuture future) {
+          reportResponse(request, future.get()->status);
+        });
+      break;
+    }
+    case Command::NONE:
+      break;
+  }
+}
+
+void AutowareStateOverlayDisplay::reportResponse(
+  const QString & request, const autoware_adapi_v1_msgs::msg::ResponseStatus & status)
+{
+  if (status.success) {
+    setStatus(StatusProperty::Ok, "Request", request + ": accepted.");
+  } else {
+    setStatus(
+      StatusProperty::Error, "Request",
+      QString("%1: rejected (%2) %3")
+        .arg(request)
+        .arg(status.code)
+        .arg(QString::fromStdString(status.message)));
+  }
+}
+
+QRectF AutowareStateOverlayDisplay::overlayRect() const
+{
+  if (!render_window_) {
+    return {};
+  }
+  // The overlay is placed in the pixels of the render window, and the mouse events are in its
+  // device independent pixels.
+  const double ratio = render_window_->devicePixelRatio();
+  const double width = overlay_size_.width() / ratio;
+  const double height = overlay_size_.height() / ratio;
+  const double offset_x = offset_x_property_->getInt() / ratio;
+  const double offset_y = offset_y_property_->getInt() / ratio;
+  const int anchor = anchor_property_->getOptionInt();
+  const bool is_right = anchor == TOP_RIGHT || anchor == BOTTOM_RIGHT;
+  const bool is_bottom = anchor == BOTTOM_LEFT || anchor == BOTTOM_RIGHT;
+  const double left = is_right ? render_window_->width() - offset_x - width : offset_x;
+  const double top = is_bottom ? render_window_->height() - offset_y - height : offset_y;
+  return {left, top, width, height};
+}
+
+std::optional<OptionIndex> AutowareStateOverlayDisplay::clickableOptionAt(
+  const QPointF & position) const
+{
+  const QRectF rect = overlayRect();
+  if (!rect.contains(position)) {
+    return std::nullopt;
+  }
+  const double ratio = render_window_->devicePixelRatio();
+  const auto option = hitTestStateList(rows_, style_, (position - rect.topLeft()) * ratio);
+  if (!option || commandOf(*option) == Command::NONE || option->row >= rows_.size()) {
+    return std::nullopt;
+  }
+  const auto & clickable = rows_[option->row].clickable;
+  const auto index = static_cast<std::size_t>(option->option);
+  if (index >= clickable.size() || !clickable[index]) {
+    return std::nullopt;
+  }
+  return option;
+}
+
+void AutowareStateOverlayDisplay::setHovered(const std::optional<OptionIndex> & option)
+{
+  if (style_.hovered == option) {
+    return;
+  }
+  style_.hovered = option;
+  if (option) {
+    render_window_->setCursor(Qt::PointingHandCursor);
+  } else {
+    render_window_->unsetCursor();
+  }
+  requestRepaint();
+}
+
+bool AutowareStateOverlayDisplay::eventFilter(QObject * watched, QEvent * event)
+{
+  if (watched != render_window_ || !isEnabled() || !accept_clicks_property_->getBool()) {
+    return false;
+  }
+
+  switch (event->type()) {
+    case QEvent::MouseMove: {
+      const auto * mouse = static_cast<QMouseEvent *>(event);
+      setHovered(clickableOptionAt(mouse->localPos()));
+      // A drag that starts on an option does not move the camera.
+      return pressed_.has_value();
+    }
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick: {
+      const auto * mouse = static_cast<QMouseEvent *>(event);
+      const auto option = clickableOptionAt(mouse->localPos());
+      if (mouse->button() != Qt::LeftButton || !option) {
+        return false;
+      }
+      pressed_ = option;
+      return true;
+    }
+    case QEvent::MouseButtonRelease: {
+      const auto * mouse = static_cast<QMouseEvent *>(event);
+      if (mouse->button() != Qt::LeftButton || !pressed_) {
+        return false;
+      }
+      // Like a button, the click counts if the mouse is released on the option it was pressed on.
+      const auto option = clickableOptionAt(mouse->localPos());
+      if (option && *option == *pressed_) {
+        send(commandOf(*option));
+      }
+      pressed_.reset();
+      return true;
+    }
+    case QEvent::Leave:
+      setHovered(std::nullopt);
+      return false;
+    default:
+      return false;
+  }
 }
 
 }  // namespace autoware::state_overlay_rviz_plugin

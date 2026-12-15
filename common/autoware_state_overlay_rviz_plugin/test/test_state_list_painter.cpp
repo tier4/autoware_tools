@@ -131,6 +131,55 @@ TEST_F(StateListPainterTest, StretchesOptionsOfShortRowsToWidestRow)
   EXPECT_GT(right_end, size.width() - 12);
 }
 
+TEST_F(StateListPainterTest, FindsOptionUnderPoint)
+{
+  const StateListStyle style;
+  const auto list = rows(2);
+  const QSize size = measureStateList(list, style);
+
+  // The options span the right part of each row, from left to right.
+  const double row_center = size.height() * 0.75;  // second row
+  const auto first = hitTestStateList(list, style, QPointF(size.width() * 0.45, row_center));
+  const auto last = hitTestStateList(list, style, QPointF(size.width() - 8.0, row_center));
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(last);
+  EXPECT_EQ(first->row, 1U);
+  EXPECT_EQ(last->row, 1U);
+  EXPECT_EQ(last->option, 3);
+  EXPECT_LT(first->option, last->option);
+
+  // Not on an option: the icon, the label and outside of the list.
+  EXPECT_FALSE(hitTestStateList(list, style, QPointF(8.0, row_center)));
+  EXPECT_FALSE(hitTestStateList(list, style, QPointF(size.width() + 5.0, row_center)));
+}
+
+TEST_F(StateListPainterTest, HighlightsHoveredClickableOption)
+{
+  StateListStyle style;
+  auto list = rows(1, noData());
+  const QSize size = measureStateList(list, style);
+  const auto draw = [&size](const std::vector<StateRow> & to_draw, const StateListStyle & with) {
+    QImage image(size, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    drawStateList(painter, to_draw, with);
+    painter.end();
+    return image;
+  };
+
+  const QImage plain = draw(list, style);
+  style.hovered = OptionIndex{0, 2};
+  // Hovering does not change an option that cannot be clicked.
+  EXPECT_EQ(draw(list, style), plain);
+
+  list[0].clickable = {false, false, true, false};
+  const QImage clickable = draw(list, style);
+  style.hovered.reset();
+  const QImage clickable_not_hovered = draw(list, style);
+  EXPECT_NE(clickable_not_hovered, plain);
+  EXPECT_NE(clickable, clickable_not_hovered);
+}
+
 TEST_F(StateListPainterTest, LeavesOutIconsAndLabels)
 {
   StateListStyle style;

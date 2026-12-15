@@ -2,7 +2,7 @@
 
 RViz2 **display plugin** that overlays a compact list of the Autoware states on the 3D view.
 
-It shows what the Autoware State Panel, the Control Mode Display and the Driving Factor Panel show, in a fraction of their room. It does not take mouse input: use it when the states only need to be watched.
+It shows what the Autoware State Panel, the Control Mode Display and the Driving Factor Panel show, in a fraction of their room. Some options can be clicked to request a state, like the buttons of the Autoware State Panel.
 
 ## Usage
 
@@ -43,6 +43,23 @@ What the options cannot show is noted in place of the name of the row, in the co
 - **MRM**: the behavior of the minimal risk maneuver is noted, e.g. `E-STOP`, `C-STOP` or `PULL OVER`.
 - A value that is not known to this display, e.g. one that a newer message adds, lights nothing and is noted like `? 9`.
 
+## Clicks
+
+A single click on these options requests the state through the AD API:
+
+| Row       | Option                         | Request                                                        |
+| --------- | ------------------------------ | -------------------------------------------------------------- |
+| Operation | `STOP` `AUTO` `LOCAL` `REMOTE` | `/api/operation_mode/change_to_{stop,autonomous,local,remote}` |
+| Route     | `UNSET`                        | `/api/routing/clear_route`                                     |
+| Motion    | `START`                        | `/api/motion/accept_start`                                     |
+
+- The clickable options have a brighter outline, and the mouse pointer becomes a hand on them.
+- A click counts when the mouse button is released on the option it was pressed on. A drag that starts on an option does not move the camera. Clicks and drags elsewhere, also on the rest of the overlay, move the camera as usual.
+- The lit option follows the state that Autoware reports, not the click. The Status property of the display reports whether the last request was accepted.
+- **Accept Clicks** turns the clicks off, so that the overlay only shows the states.
+
+**Note**: a click on `AUTO` starts autonomous driving if Autoware accepts it. Turn **Accept Clicks** off where an accidental click must be ruled out.
+
 ## Properties
 
 | Property                   | Description                                                                                      |
@@ -51,6 +68,7 @@ What the options cannot show is noted in place of the name of the row, in the co
 | Font Size                  | Size of the text in pixels. The icons and the options follow it.                                 |
 | Background Alpha           | Opacity of the backdrop. `0` leaves only the rows.                                               |
 | Show Icons                 | Show an icon in front of each row, in the color of its state.                                    |
+| Accept Clicks              | Request a state by a click on its option. See [Clicks](#clicks).                                 |
 | Show Labels                | Show the name of each row. Without them the icons tell the rows apart, and the list is narrower. |
 | Rows                       | Rows that are listed. A hidden row takes no room.                                                |
 
@@ -60,9 +78,9 @@ The overlay is no larger than its content, so it covers as little of the 3D view
 
 - The states of the AD API are latched, so a display that is added while Autoware runs shows them right away.
 - The package does not depend on `lane_event_classifier_msgs`, so that it builds without lane_event_classifier. The message type of the driving state is loaded when the display is enabled. If it is not installed, the Driving row lights nothing, is noted `N/A`, and the Status property of the display says why.
-- The overlay does not take mouse input, so the camera can still be moved over it.
 
 ## ROS interfaces
 
 - **Subscribes** to the topics in [Rows](#rows).
-- **Does not publish** topics and does not call services.
+- **Calls** the services in [Clicks](#clicks) when their options are clicked.
+- **Does not publish** topics.

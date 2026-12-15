@@ -121,40 +121,63 @@ void drawShadowedText(
   painter.drawText(rect, flags, text);
 }
 
-/// @brief Draws the options of a row side by side, stretched to the common width. The lit one is
-/// filled with the color of the state, like a selected radio button, and the others are outlined.
-void drawOptions(QPainter & painter, const StateRow & row, const double top, const Layout & layout)
+/// @brief Rectangles of the options of a row, stretched to the common width of the options.
+std::vector<QRectF> optionRects(const StateRow & row, const double top, const Layout & layout)
 {
+  std::vector<QRectF> rects;
   if (row.options.isEmpty()) {
-    return;
+    return rects;
   }
   const QFontMetricsF metrics(layout.option_font);
   // The room that the widest row has in addition is shared equally by the options of this row.
   const double extra =
     (layout.options_width - layout.naturalOptionsWidth(row, metrics)) / row.options.size();
-  painter.setFont(layout.option_font);
-
   double left = layout.optionsLeft();
-  for (int i = 0; i < row.options.size(); ++i) {
-    const double width = layout.naturalOptionWidth(row.options[i], metrics) + extra;
-    const QRectF rect(left, top, width, layout.row_height);
+  for (const auto & option : row.options) {
+    const double width = layout.naturalOptionWidth(option, metrics) + extra;
+    rects.emplace_back(left, top, width, layout.row_height);
+    left += width + layout.option_gap;
+  }
+  return rects;
+}
+
+bool isClickable(const StateRow & row, const int option)
+{
+  return option >= 0 && static_cast<std::size_t>(option) < row.clickable.size() &&
+         row.clickable[option];
+}
+
+/// @brief Draws the options of a row side by side. The lit one is filled with the color of the
+/// state, like a selected radio button, and the others are outlined. A clickable option has a
+/// brighter outline, and it is highlighted while the mouse pointer is on it.
+void drawOptions(
+  QPainter & painter, const StateRow & row, const std::size_t row_index, const double top,
+  const Layout & layout, const StateListStyle & style)
+{
+  painter.setFont(layout.option_font);
+  const auto rects = optionRects(row, top, layout);
+  for (int i = 0; i < static_cast<int>(rects.size()); ++i) {
+    const QRectF & rect = rects[i];
     const QRectF box = rect.adjusted(0.5, 0.5, -0.5, -0.5);
     const double radius = std::min(3.0, rect.height() / 2.0);
+    const bool is_clickable = isClickable(row, i);
+    const bool is_hovered =
+      is_clickable && style.hovered && *style.hovered == OptionIndex{row_index, i};
     if (row.indicator.active && *row.indicator.active == i) {
-      painter.setPen(Qt::NoPen);
+      painter.setPen(is_hovered ? QPen(Qt::white, 1.5) : QPen(Qt::NoPen));
       painter.setBrush(row.indicator.color);
       painter.drawRoundedRect(box, radius, radius);
       // Dark text on the bright fill.
       painter.setPen(QColor(20, 20, 20));
       painter.drawText(rect, Qt::AlignCenter, row.options[i]);
     } else {
-      painter.setPen(QPen(QColor(255, 255, 255, 50), 1.0));
-      painter.setBrush(QColor(255, 255, 255, 12));
+      const int outline_alpha = is_hovered ? 230 : (is_clickable ? 110 : 50);
+      painter.setPen(QPen(QColor(255, 255, 255, outline_alpha), is_hovered ? 1.5 : 1.0));
+      painter.setBrush(QColor(255, 255, 255, is_hovered ? 50 : 12));
       painter.drawRoundedRect(box, radius, radius);
-      painter.setPen(QColor(255, 255, 255, 95));
+      painter.setPen(QColor(255, 255, 255, is_hovered ? 230 : (is_clickable ? 140 : 95)));
       painter.drawText(rect, Qt::AlignCenter, row.options[i]);
     }
-    left += width + layout.option_gap;
   }
 }
 }  // namespace
@@ -251,6 +274,21 @@ QSize measureStateList(const std::vector<StateRow> & rows, const StateListStyle 
   return Layout(rows, style).size(rows.size());
 }
 
+std::optional<OptionIndex> hitTestStateList(
+  const std::vector<StateRow> & rows, const StateListStyle & style, const QPointF & point)
+{
+  const Layout layout(rows, style);
+  for (std::size_t row = 0; row < rows.size(); ++row) {
+    const auto rects = optionRects(rows[row], layout.rowTop(row), layout);
+    for (int option = 0; option < static_cast<int>(rects.size()); ++option) {
+      if (rects[option].contains(point)) {
+        return OptionIndex{row, option};
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 void drawStateList(
   QPainter & painter, const std::vector<StateRow> & rows, const StateListStyle & style)
 {
@@ -300,7 +338,7 @@ void drawStateList(
           state_color);
       }
     }
-    drawOptions(painter, row, top, layout);
+    drawOptions(painter, row, i, top, layout, style);
   }
 
   painter.restore();
