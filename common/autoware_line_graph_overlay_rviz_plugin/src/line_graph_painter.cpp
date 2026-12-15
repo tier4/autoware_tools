@@ -46,8 +46,14 @@ struct Ticks
   int decimals{0};
 };
 
-/// @brief Range of the finite values inside the time window, with some headroom.
-ValueRange computeAutoRange(const std::vector<GraphSeries> & series, const double time_window)
+/// @brief Range of the value axis.
+///
+/// An end that is not fixed follows the finite values inside the time window and the reference
+/// lines, with some headroom.
+ValueRange computeRange(
+  const std::vector<GraphSeries> & series, const std::vector<ReferenceLine> & reference_lines,
+  const double time_window, const std::optional<double> & fixed_min,
+  const std::optional<double> & fixed_max)
 {
   double min = std::numeric_limits<double>::infinity();
   double max = -std::numeric_limits<double>::infinity();
@@ -60,16 +66,33 @@ ValueRange computeAutoRange(const std::vector<GraphSeries> & series, const doubl
       max = std::max(max, point.y());
     }
   }
+  for (const auto & line : reference_lines) {
+    if (std::isfinite(line.value)) {
+      min = std::min(min, line.value);
+      max = std::max(max, line.value);
+    }
+  }
 
-  if (min > max) {
-    return {0.0, 1.0};
+  ValueRange range{0.0, 1.0};
+  if (min <= max) {
+    const bool is_flat = max - min <= 1e-9 * std::max(1.0, std::abs(max));
+    const double margin = is_flat ? std::max(std::abs(max) * 0.1, 0.5) : (max - min) * 0.08;
+    range = {min - margin, max + margin};
   }
-  if (max - min <= 1e-9 * std::max(1.0, std::abs(max))) {
-    const double margin = std::max(std::abs(max) * 0.1, 0.5);
-    return {min - margin, max + margin};
+  range.min = fixed_min.value_or(range.min);
+  range.max = fixed_max.value_or(range.max);
+
+  if (std::isfinite(range.min) && std::isfinite(range.max) && range.max > range.min) {
+    return range;
   }
-  const double margin = (max - min) * 0.08;
-  return {min - margin, max + margin};
+  // All the data lies beyond the fixed end, so the free end is placed next to the fixed one.
+  if (fixed_min && !fixed_max && std::isfinite(*fixed_min)) {
+    return {*fixed_min, *fixed_min + 1.0};
+  }
+  if (fixed_max && !fixed_min && std::isfinite(*fixed_max)) {
+    return {*fixed_max - 1.0, *fixed_max};
+  }
+  return {0.0, 1.0};
 }
 
 /// @brief Rounds a step up to 1, 2 or 5 times a power of ten.
@@ -107,6 +130,12 @@ Ticks computeTicks(const ValueRange & range, const int target_count)
     ticks.values.push_back(value);
   }
   return ticks;
+}
+
+/// @brief Label of a tick of the time axis, e.g. `-15s`.
+QString formatTimeLabel(const double time, const int decimals)
+{
+  return QStringLiteral("-") + QString::number(std::abs(time), 'f', decimals) + QStringLiteral("s");
 }
 
 QString formatValue(const double value, const int decimals)
@@ -222,8 +251,21 @@ void drawLineGraph(
   const double padding = std::max(4.0, metrics.height() * 0.4);
   const double label_gap = 4.0;
 
-  // Vertical layout: legend, plot, time labels.
-  const double plot_top = rect.top() + padding + metrics.height() + label_gap;
+  // The title is bold to set it apart from the labels.
+  QFont title_font = font;
+  title_font.setBold(true);
+  const QFontMetricsF title_metrics(title_font);
+  QFont legend_font = font;
+  legend_font.setPixelSize(std::max(style.legend_font_size, 1));
+  const QFontMetricsF legend_metrics(legend_font);
+  const bool has_title = !style.title.isEmpty();
+
+  // Vertical layout: title, plot, time labels. The legend is drawn inside the plot. Without a
+  // title the plot reaches the top, apart from the room that the label of a tick at the very top
+  // of the plot needs.
+  const double title_top = rect.top() + padding;
+  const double plot_top = has_title ? title_top + title_metrics.height() + label_gap
+                                    : rect.top() + std::max(padding, metrics.height() / 2.0 + 1.0);
   const double plot_bottom = rect.bottom() - padding - metrics.height();
   const double plot_height = plot_bottom - plot_top;
   if (plot_height < 10.0) {
@@ -231,11 +273,8 @@ void drawLineGraph(
     return;
   }
 
-  ValueRange range = style.auto_y_range ? computeAutoRange(series, time_window)
-                                        : ValueRange{style.y_min, style.y_max};
-  if (!std::isfinite(range.min) || !std::isfinite(range.max) || range.max <= range.min) {
-    range = {0.0, 1.0};
-  }
+  const ValueRange range =
+    computeRange(series, style.reference_lines, time_window, style.y_min, style.y_max);
 
   const int tick_count = std::clamp(static_cast<int>(plot_height / (metrics.height() * 1.8)), 2, 6);
   const Ticks ticks = computeTicks(range, tick_count);
@@ -279,19 +318,56 @@ void drawLineGraph(
       painter, label_rect, Qt::AlignRight | Qt::AlignVCenter, formatValue(value, ticks.decimals),
       text_color);
   }
+  // Time grid and labels. The labels are placed from "now" to the left, and a label that would
+  // touch its neighbor is left out.
+  const double widest_time_label_width =
+    metrics.horizontalAdvance(formatTimeLabel(-time_window, 0));
+  const int time_tick_count =
+    std::clamp(static_cast<int>(plot.width() / (widest_time_label_width * 2.5)), 1, 10);
+  const double time_step = niceStep(time_window / time_tick_count);
+  const int time_decimals =
+    std::clamp(static_cast<int>(std::ceil(-std::log10(time_step) - 1e-9)), 0, 3);
+  const double time_label_gap = metrics.horizontalAdvance(QLatin1Char('0'));
+  double free_right = rect.right();
+  for (int i = 0; i <= 2 * time_tick_count; ++i) {
+    const double time = -i * time_step;
+    if (time < -time_window * (1.0 + 1e-9)) {
+      break;
+    }
+    const double x = to_pixel_x(time);
+    if (i > 0) {
+      painter.setPen(QPen(grid_color, 1.0));
+      painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+    }
+
+    const QString text = i == 0 ? QStringLiteral("now") : formatTimeLabel(time, time_decimals);
+    const double width = metrics.horizontalAdvance(text);
+    // "now" ends at the right edge of the plot and the other labels are centered on their tick.
+    const double left = i == 0 ? plot.right() - width : x - width / 2.0;
+    if (left < rect.left() + 1.0 || left + width > free_right) {
+      continue;
+    }
+    const QRectF label_rect(left, plot.bottom(), width + 1.0, metrics.height());
+    drawShadowedText(painter, label_rect, Qt::AlignLeft | Qt::AlignTop, text, text_color);
+    free_right = left - time_label_gap;
+  }
   painter.setPen(QPen(axis_color, 1.0));
   painter.drawLine(plot.bottomLeft(), plot.bottomRight());
   painter.drawLine(plot.topLeft(), plot.bottomLeft());
 
-  // Time labels.
-  const QRectF time_label_rect(plot.left(), plot.bottom(), plot.width(), metrics.height());
-  const bool is_whole_seconds = std::abs(time_window - std::round(time_window)) < 1e-6;
-  const QString window_text = QStringLiteral("-") +
-                              QString::number(time_window, 'f', is_whole_seconds ? 0 : 1) +
-                              QStringLiteral(" s");
-  drawShadowedText(painter, time_label_rect, Qt::AlignLeft | Qt::AlignTop, window_text, text_color);
-  drawShadowedText(
-    painter, time_label_rect, Qt::AlignRight | Qt::AlignTop, QStringLiteral("now"), text_color);
+  // Reference lines. They are drawn below the lines of the series, and a line outside of a fixed
+  // value axis is left out.
+  const auto is_visible = [&](const ReferenceLine & line) {
+    return std::isfinite(line.value) && line.value >= range.min && line.value <= range.max;
+  };
+  for (const auto & line : style.reference_lines) {
+    if (is_visible(line)) {
+      // The line is centered on a row of pixels, otherwise it would be blurred over two rows.
+      const double y = std::floor(to_pixel_y(line.value)) + 0.5;
+      painter.setPen(QPen(line.color, 1.0));
+      painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+    }
+  }
 
   // Lines.
   painter.save();
@@ -346,23 +422,89 @@ void drawLineGraph(
   }
   painter.restore();
 
-  // Legend with the latest value of each series.
-  const int legend_decimals = std::clamp(ticks.decimals + 1, 2, 6);
-  const double legend_right = rect.right() - padding;
-  double legend_x = plot.left();
-  for (const auto & s : series) {
-    const double latest =
-      s.points.empty() ? std::numeric_limits<double>::quiet_NaN() : s.points.back().y();
-    const QString text = s.label + QStringLiteral(" ") + formatValue(latest, legend_decimals);
-    const double width = metrics.horizontalAdvance(text);
-    if (legend_x + width > legend_right && legend_x > plot.left()) {
-      break;
+  const double inset = 4.0;
+  const bool is_legend_right = style.legend_position == LegendPosition::TOP_RIGHT ||
+                               style.legend_position == LegendPosition::BOTTOM_RIGHT;
+  const bool is_legend_bottom = style.legend_position == LegendPosition::BOTTOM_LEFT ||
+                                style.legend_position == LegendPosition::BOTTOM_RIGHT;
+
+  // Labels of the reference lines, at the end of their line that is away from the legend. The
+  // label is above the line unless the line is too close to the top of the plot.
+  painter.setFont(legend_font);
+  for (const auto & line : style.reference_lines) {
+    if (!is_visible(line) || line.label.isEmpty()) {
+      continue;
     }
-    const QRectF legend_rect(
-      legend_x, rect.top() + padding, std::min(width + 2.0, legend_right - legend_x),
-      metrics.height());
-    drawShadowedText(painter, legend_rect, Qt::AlignLeft | Qt::AlignVCenter, text, s.color);
-    legend_x += width + metrics.height();
+    const double y = to_pixel_y(line.value);
+    const double height = legend_metrics.height();
+    const double top = y - height - 1.0 >= plot.top() ? y - height - 1.0 : y + 1.0;
+    const QRectF label_rect(plot.left() + inset, top, plot.width() - 2.0 * inset, height);
+    drawShadowedText(
+      painter, label_rect, (is_legend_right ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter,
+      legend_metrics.elidedText(line.label, Qt::ElideRight, label_rect.width()), line.color);
+  }
+
+  // Legend inside the plot: one row per series with a piece of its line, its label and its latest
+  // value. Only the rows that fit into the plot are drawn.
+  const double row_height = legend_metrics.height();
+  const double swatch_width = row_height * 1.2;
+  const double swatch_gap = row_height * 0.4;
+  const double max_text_width = plot.width() - 2.0 * inset - swatch_width - swatch_gap;
+  const int row_count = std::min(
+    static_cast<int>(series.size()),
+    static_cast<int>(std::floor((plot.height() - 2.0 * inset) / row_height)));
+  if (style.show_legend && row_count > 0 && max_text_width > 0.0) {
+    const int legend_decimals = std::clamp(ticks.decimals + 1, 2, 6);
+    std::vector<QString> texts;
+    double text_width = 0.0;
+    for (int i = 0; i < row_count; ++i) {
+      const auto & points = series[i].points;
+      const double latest =
+        points.empty() ? std::numeric_limits<double>::quiet_NaN() : points.back().y();
+      // The value is kept in full, and the label is shortened if the row is too long.
+      const QString value_text = QStringLiteral(" ") + formatValue(latest, legend_decimals);
+      const double label_width = max_text_width - legend_metrics.horizontalAdvance(value_text);
+      texts.push_back(
+        legend_metrics.elidedText(series[i].label, Qt::ElideRight, std::max(label_width, 0.0)) +
+        value_text);
+      text_width = std::max(text_width, legend_metrics.horizontalAdvance(texts.back()));
+    }
+
+    const double legend_width = swatch_width + swatch_gap + text_width;
+    const double legend_left =
+      is_legend_right ? plot.right() - inset - legend_width : plot.left() + inset;
+    const double legend_top =
+      is_legend_bottom ? plot.bottom() - inset - row_count * row_height : plot.top() + inset;
+
+    // A dark backdrop keeps the legend readable where it covers the lines.
+    const double backdrop_margin = 2.0;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 130));
+    painter.drawRoundedRect(
+      QRectF(legend_left, legend_top, legend_width, row_count * row_height)
+        .adjusted(-backdrop_margin, -backdrop_margin, backdrop_margin, backdrop_margin),
+      3.0, 3.0);
+
+    const double swatch_line_width = std::clamp(style.line_width, 1.0, row_height * 0.3);
+    for (int i = 0; i < row_count; ++i) {
+      const double row_top = legend_top + i * row_height;
+      const double row_center = row_top + row_height / 2.0;
+      painter.setPen(
+        QPen(series[i].color, swatch_line_width, Qt::SolidLine, Qt::RoundCap, Qt::BevelJoin));
+      painter.drawLine(
+        QPointF(legend_left, row_center), QPointF(legend_left + swatch_width, row_center));
+      const QRectF text_rect(
+        legend_left + swatch_width + swatch_gap, row_top, text_width + 2.0, row_height);
+      drawShadowedText(painter, text_rect, Qt::AlignLeft | Qt::AlignVCenter, texts[i], text_color);
+    }
+  }
+
+  if (has_title) {
+    const QRectF title_rect(plot.left(), title_top, plot.width(), title_metrics.height());
+    painter.setFont(title_font);
+    drawShadowedText(
+      painter, title_rect, Qt::AlignLeft | Qt::AlignVCenter,
+      title_metrics.elidedText(style.title, Qt::ElideRight, title_rect.width()), text_color);
   }
 
   painter.restore();

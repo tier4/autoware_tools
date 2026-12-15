@@ -107,6 +107,10 @@ LineGraphOverlayDisplay::LineGraphOverlayDisplay()
   using rviz_common::properties::EnumProperty;
   using rviz_common::properties::FloatProperty;
   using rviz_common::properties::IntProperty;
+  using rviz_common::properties::StringProperty;
+
+  title_property_ = new StringProperty(
+    "Title", "", "Text shown above the graph. No room is taken for it if this is empty.", this);
 
   anchor_property_ = new EnumProperty(
     "Anchor", "Bottom Left", "Corner of the 3D view the graph is attached to.", this,
@@ -138,13 +142,21 @@ LineGraphOverlayDisplay::LineGraphOverlayDisplay()
     new FloatProperty("Time Window", 20.0, "Length of the time axis [s].", this);
   time_window_property_->setMin(0.1);
 
-  auto_y_range_property_ = new BoolProperty(
-    "Auto Y Range", true, "Fit the value axis to the visible data.", this, SLOT(updateYRangeMode()),
-    this);
+  fix_y_min_property_ = new BoolProperty(
+    "Fix Y Min", false,
+    "Use a fixed lower end of the value axis. It follows the visible data if this is off.", this);
+  fix_y_min_property_->setDisableChildrenIfFalse(true);
   y_min_property_ =
-    new FloatProperty("Y Min", 0.0, "Lower end of the value axis.", auto_y_range_property_);
+    new FloatProperty("Y Min", 0.0, "Lower end of the value axis.", fix_y_min_property_);
+  fix_y_max_property_ = new BoolProperty(
+    "Fix Y Max", false,
+    "Use a fixed upper end of the value axis. It follows the visible data if this is off.", this);
+  fix_y_max_property_->setDisableChildrenIfFalse(true);
   y_max_property_ =
-    new FloatProperty("Y Max", 1.0, "Upper end of the value axis.", auto_y_range_property_);
+    new FloatProperty("Y Max", 1.0, "Upper end of the value axis.", fix_y_max_property_);
+
+  upper_limit_ = createLimit("Upper Limit", 1.0, QColor(255, 82, 82));
+  lower_limit_ = createLimit("Lower Limit", 0.0, QColor(255, 171, 64));
 
   background_alpha_property_ = new FloatProperty(
     "Background Alpha", 0.3, "Opacity of the dark backdrop. 0 shows only the lines and labels.",
@@ -156,16 +168,39 @@ LineGraphOverlayDisplay::LineGraphOverlayDisplay()
   line_width_property_->setMin(0.5);
   line_width_property_->setMax(10.0);
 
-  font_size_property_ = new IntProperty("Font Size", 12, "Size of the labels [px].", this);
+  font_size_property_ =
+    new IntProperty("Font Size", 12, "Size of the title and of the axis labels [px].", this);
   font_size_property_->setMin(6);
   font_size_property_->setMax(64);
+
+  show_legend_property_ = new BoolProperty(
+    "Show Legend", true,
+    "Show the label and the latest value of each line. The legend is drawn inside the graph, so "
+    "it takes no room from it.",
+    this);
+  show_legend_property_->setDisableChildrenIfFalse(true);
+  legend_font_size_property_ = new IntProperty(
+    "Legend Font Size", 10,
+    "Size of the legend and of the labels of the limit lines [px]. Set it to Font Size for a "
+    "larger legend.",
+    show_legend_property_);
+  legend_font_size_property_->setMin(6);
+  legend_font_size_property_->setMax(64);
+  legend_position_property_ = new EnumProperty(
+    "Legend Position", "Top Left", "Corner of the graph in which the legend is drawn.",
+    show_legend_property_);
+  legend_position_property_->addOption("Top Left", static_cast<int>(LegendPosition::TOP_LEFT));
+  legend_position_property_->addOption("Top Right", static_cast<int>(LegendPosition::TOP_RIGHT));
+  legend_position_property_->addOption(
+    "Bottom Left", static_cast<int>(LegendPosition::BOTTOM_LEFT));
+  legend_position_property_->addOption(
+    "Bottom Right", static_cast<int>(LegendPosition::BOTTOM_RIGHT));
 
   series_count_property_ = new IntProperty(
     "Series Count", 1, "Number of lines in the graph.", this, SLOT(updateSeriesCount()), this);
   series_count_property_->setMin(1);
   series_count_property_->setMax(max_series_count);
 
-  updateYRangeMode();
   updateSeriesCount();
 }
 
@@ -289,13 +324,26 @@ void LineGraphOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   }
 
   GraphStyle style;
+  style.title = title_property_->getString();
   style.time_window = time_window;
   style.background_alpha = background_alpha_property_->getFloat();
   style.line_width = line_width_property_->getFloat();
   style.font_size = font_size_property_->getInt();
-  style.auto_y_range = auto_y_range_property_->getBool();
-  style.y_min = y_min_property_->getFloat();
-  style.y_max = y_max_property_->getFloat();
+  style.show_legend = show_legend_property_->getBool();
+  style.legend_font_size = legend_font_size_property_->getInt();
+  style.legend_position = static_cast<LegendPosition>(legend_position_property_->getOptionInt());
+  for (const LimitProperties * limit : {&upper_limit_, &lower_limit_}) {
+    if (limit->enabled->getBool()) {
+      style.reference_lines.push_back(
+        {limit->level->getFloat(), limit->label->getString(), limit->color->getColor()});
+    }
+  }
+  if (fix_y_min_property_->getBool()) {
+    style.y_min = y_min_property_->getFloat();
+  }
+  if (fix_y_max_property_->getBool()) {
+    style.y_max = y_max_property_->getFloat();
+  }
 
   // The painter must be destroyed before the pixel buffer is unlocked, hence this order.
   rviz_2d_overlay_plugins::ScopedPixelBuffer buffer = overlay_->getBuffer();
@@ -331,13 +379,6 @@ void LineGraphOverlayDisplay::updateOverlayGeometry()
   queueRender();
 }
 
-void LineGraphOverlayDisplay::updateYRangeMode()
-{
-  const bool is_auto = auto_y_range_property_->getBool();
-  y_min_property_->setHidden(is_auto);
-  y_max_property_->setHidden(is_auto);
-}
-
 void LineGraphOverlayDisplay::updateSeriesCount()
 {
   const auto count =
@@ -356,6 +397,28 @@ void LineGraphOverlayDisplay::updateSeriesCount()
   }
 
   updateSeriesSources();
+}
+
+LineGraphOverlayDisplay::LimitProperties LineGraphOverlayDisplay::createLimit(
+  const QString & name, const double level, const QColor & color)
+{
+  using rviz_common::properties::BoolProperty;
+  using rviz_common::properties::ColorProperty;
+  using rviz_common::properties::FloatProperty;
+  using rviz_common::properties::StringProperty;
+
+  LimitProperties limit;
+  limit.enabled = new BoolProperty(
+    name, false,
+    "Draw a horizontal line at a value that the plotted values should respect. The value axis "
+    "is extended to show the line unless that end of the axis is fixed.",
+    this);
+  limit.enabled->setDisableChildrenIfFalse(true);
+  limit.level = new FloatProperty("Level", level, "Value of the line.", limit.enabled);
+  limit.label = new StringProperty(
+    "Label", name, "Text shown at the right end of the line. It may be empty.", limit.enabled);
+  limit.color = new ColorProperty("Color", color, "Color of the line.", limit.enabled);
+  return limit;
 }
 
 std::shared_ptr<LineGraphOverlayDisplay::Series> LineGraphOverlayDisplay::createSeries(

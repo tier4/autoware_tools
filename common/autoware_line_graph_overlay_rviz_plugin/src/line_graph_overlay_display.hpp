@@ -18,6 +18,8 @@
 #ifndef Q_MOC_RUN
 #include "message_field_reader.hpp"
 
+#include <QColor>
+#include <QString>
 #include <rclcpp/rclcpp.hpp>
 #include <rviz_2d_overlay_plugins/overlay_utils.hpp>
 #include <rviz_common/display.hpp>
@@ -67,7 +69,6 @@ protected:
 
 private Q_SLOTS:
   void updateOverlayGeometry();
-  void updateYRangeMode();
   void updateSeriesCount();
   /// @brief Applies the Topic and Field properties of every series (idempotent).
   void updateSeriesSources();
@@ -79,6 +80,15 @@ private:
   {
     double time;   // ROS time of reception [s]
     double value;  // NaN if the message did not contain a number at the field
+  };
+
+  /// @brief Properties of a horizontal line that marks a limit of the plotted values.
+  struct LimitProperties
+  {
+    rviz_common::properties::BoolProperty * enabled{nullptr};
+    rviz_common::properties::FloatProperty * level{nullptr};
+    rviz_common::properties::StringProperty * label{nullptr};
+    rviz_common::properties::ColorProperty * color{nullptr};
   };
 
   struct Series
@@ -126,6 +136,7 @@ private:
 
   using TopicTypes = std::map<std::string, std::vector<std::string>>;
 
+  LimitProperties createLimit(const QString & name, double level, const QColor & color);
   std::shared_ptr<Series> createSeries(std::size_t index);
   /// @brief Makes `sources_` match the topics of the series: one source per plotted topic.
   void updateSources();
@@ -145,6 +156,7 @@ private:
   std::chrono::steady_clock::time_point last_maintenance_time_{};
   std::chrono::steady_clock::time_point last_paint_time_{};
 
+  rviz_common::properties::StringProperty * title_property_;
   rviz_common::properties::EnumProperty * anchor_property_;
   rviz_common::properties::IntProperty * offset_x_property_;
   rviz_common::properties::IntProperty * offset_y_property_;
@@ -154,9 +166,15 @@ private:
   rviz_common::properties::FloatProperty * background_alpha_property_;
   rviz_common::properties::FloatProperty * line_width_property_;
   rviz_common::properties::IntProperty * font_size_property_;
-  rviz_common::properties::BoolProperty * auto_y_range_property_;
+  rviz_common::properties::BoolProperty * fix_y_min_property_;
   rviz_common::properties::FloatProperty * y_min_property_;
+  rviz_common::properties::BoolProperty * fix_y_max_property_;
   rviz_common::properties::FloatProperty * y_max_property_;
+  rviz_common::properties::BoolProperty * show_legend_property_;
+  rviz_common::properties::IntProperty * legend_font_size_property_;
+  rviz_common::properties::EnumProperty * legend_position_property_;
+  LimitProperties upper_limit_;
+  LimitProperties lower_limit_;
   rviz_common::properties::IntProperty * series_count_property_;
 };
 

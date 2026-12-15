@@ -21,6 +21,7 @@
 #include <QRectF>
 #include <QString>
 
+#include <optional>
 #include <vector>
 
 namespace autoware::line_graph_overlay_rviz_plugin
@@ -35,18 +36,40 @@ struct GraphSeries
   std::vector<QPointF> points;
 };
 
+/// @brief Horizontal line that marks a value, e.g. a limit that the plotted values should respect.
+struct ReferenceLine
+{
+  double value{0.0};
+  /// Text drawn next to the line. It may be empty.
+  QString label;
+  QColor color;
+};
+
+/// @brief Corner of the plot in which the legend is drawn.
+enum class LegendPosition { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT };
+
 struct GraphStyle
 {
+  /// Text shown above the plot. No row is taken for it if it is empty.
+  QString title;
   /// Length of the time axis in seconds.
   double time_window{20.0};
   /// Opacity of the dark backdrop; 0 draws only the lines, axes and labels.
   double background_alpha{0.3};
   double line_width{2.0};
+  /// Size of the title and of the axis labels in pixels.
   int font_size{12};
-  /// If true the value axis follows the visible data, otherwise [y_min, y_max] is used.
-  bool auto_y_range{true};
-  double y_min{0.0};
-  double y_max{1.0};
+  /// The legend lists the label and the latest value of each series. It is drawn inside the plot,
+  /// so it takes no room from it.
+  bool show_legend{true};
+  /// Size of the legend and of the labels of the reference lines in pixels.
+  int legend_font_size{10};
+  LegendPosition legend_position{LegendPosition::TOP_LEFT};
+  /// Ends of the value axis. An end that is not set follows the visible data and the reference
+  /// lines, so one end can be fixed while the other one adapts.
+  std::optional<double> y_min;
+  std::optional<double> y_max;
+  std::vector<ReferenceLine> reference_lines;
 };
 
 /// @brief Draws a scrolling line graph into `rect`.
