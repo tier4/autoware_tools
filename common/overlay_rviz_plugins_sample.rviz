@@ -1,0 +1,129 @@
+Panels:
+  - Class: rviz_common/Displays
+    Help Height: 0
+    Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+      Splitter Ratio: 0.5
+    Tree Height: 600
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Reference Frame: base_link
+      Cell Size: 5
+      Plane Cell Count: 40
+      Color: 160; 160; 164
+      Alpha: 0.3
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+    - Class: autoware_state_overlay_rviz_plugin/AutowareStateOverlay
+      Name: AutowareStateOverlay
+      Enabled: true
+      Anchor: Top Left
+      Offset X: 8
+      Offset Y: 8
+      Font Size: 11
+      Background Alpha: 0.5
+      Show Icons: true
+      Accept Clicks: true
+      Show Labels: true
+    - Class: autoware_image_overlay_rviz_plugin/ImageOverlay
+      Name: FrontCamera
+      Enabled: true
+      Topic: /sensing/camera/camera8/image_raw/compressed
+      Anchor: Top Right
+      Offset X: 8
+      Offset Y: 8
+      Width: 480
+      Alpha: 1
+      Decoder: ""
+      Rectify:
+        Value: true
+        Camera Info Topic: ""
+    - Class: autoware_line_graph_overlay_rviz_plugin/LineGraphOverlay
+      Name: Kinematics
+      Enabled: true
+      Title: Velocity / Acceleration / Jerk
+      Anchor: Bottom Left
+      Offset X: 8
+      Offset Y: 8
+      Width: 480
+      Height: 180
+      Time Window: 10
+      Fix Y Min:
+        Value: true
+        Y Min: 0
+      Right Axis:
+        Fix Y Min:
+          Value: true
+          Y Min: -3
+        Fix Y Max:
+          Value: true
+          Y Max: 3
+      Lower Limit:
+        Value: false
+      Upper Limit:
+        Value: false
+      Background Alpha: 0.4
+      Line Width: 2
+      Font Size: 11
+      Show Legend:
+        Value: true
+        Legend Font Size: 10
+        Legend Position: Top Left
+      Series Count: 3
+      Series 1:
+        Topic: /vehicle/status/velocity_status
+        Field: longitudinal_velocity
+        Axis: Left
+        Label: velocity [km/h]
+        Scale: 3.6
+        Color: 79; 195; 247
+      Series 2:
+        Topic: /localization/acceleration
+        Field: accel.accel.linear.x
+        Axis: Right
+        Label: accel [m/s^2]
+        Scale: 1
+        Color: 255; 183; 77
+      Series 3:
+        Topic: /localization/acceleration
+        Field: accel.accel.linear.x
+        Axis: Right
+        Derivative:
+          Value: true
+          Window: 0.2
+        Label: jerk [m/s^3]
+        Scale: 1
+        Color: 240; 98; 146
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: base_link
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/ThirdPersonFollower
+      Name: Current View
+      Target Frame: base_link
+      Distance: 40
+      Focal Point:
+        X: 5
+        Y: 0
+        Z: 0
+      Pitch: 0.5
+      Yaw: 3.14
+      Near Clip Distance: 0.01
+Window Geometry:
+  Displays:
+    collapsed: false
+  Width: 1600
+  Height: 1000
