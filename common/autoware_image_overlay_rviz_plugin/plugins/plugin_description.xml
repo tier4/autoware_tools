@@ -1,0 +1,7 @@
+<library path="autoware_image_overlay_rviz_plugin">
+  <class name="autoware_image_overlay_rviz_plugin/ImageOverlay"
+    type="autoware::image_overlay_rviz_plugin::ImageOverlayDisplay"
+    base_class_type="rviz_common::Display">
+    <description>Overlays the images of a topic (Image, CompressedImage or an FFMPEGPacket stream such as AV1 or H.264) on the 3D view.</description>
+  </class>
+</library>
