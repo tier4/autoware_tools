@@ -14,7 +14,9 @@
 
 #include "image_overlay_display.hpp"
 
+#include "camera_info_topic.hpp"
 #include "image_conversion.hpp"
+#include "rectifier.hpp"
 
 #include <QImage>
 #include <QPainter>
@@ -23,6 +25,7 @@
 #include <rviz_rendering/render_system.hpp>
 
 #include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 
@@ -44,6 +47,7 @@ enum Anchor { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT };
 constexpr char image_type[] = "sensor_msgs/msg/Image";
 constexpr char compressed_image_type[] = "sensor_msgs/msg/CompressedImage";
 constexpr char ffmpeg_packet_type[] = "ffmpeg_image_transport_msgs/msg/FFMPEGPacket";
+constexpr char camera_info_type[] = "sensor_msgs/msg/CameraInfo";
 
 constexpr auto maintenance_period = std::chrono::seconds(1);
 
@@ -53,6 +57,21 @@ constexpr uint8_t key_frame_flag = 1;
 bool isSupportedType(const std::string & type)
 {
   return type == image_type || type == compressed_image_type || type == ffmpeg_packet_type;
+}
+
+CameraModel toCameraModel(const sensor_msgs::msg::CameraInfo & info)
+{
+  // The rectifier scales the calibration to the size of the images, so binning, which makes the
+  // images smaller than the calibration, needs no care here.
+  CameraModel model;
+  model.width = static_cast<int>(info.width);
+  model.height = static_cast<int>(info.height);
+  model.distortion_model = info.distortion_model;
+  model.d = info.d;
+  std::copy(info.k.begin(), info.k.end(), model.k.begin());
+  std::copy(info.r.begin(), info.r.end(), model.r.begin());
+  std::copy(info.p.begin(), info.p.end(), model.p.begin());
+  return model;
 }
 
 std::string normalizeTopicName(const std::string & text)
@@ -69,6 +88,7 @@ std::string normalizeTopicName(const std::string & text)
 
 ImageOverlayDisplay::ImageOverlayDisplay()
 {
+  using rviz_common::properties::BoolProperty;
   using rviz_common::properties::EditableEnumProperty;
   using rviz_common::properties::EnumProperty;
   using rviz_common::properties::FloatProperty;
@@ -117,6 +137,21 @@ ImageOverlayDisplay::ImageOverlayDisplay()
     "libavcodec decoder for an FFMPEGPacket stream, e.g. av1_cuvid or h264_cuvid to decode on an "
     "NVIDIA GPU. Empty chooses one by the encoding of the stream, e.g. libdav1d for AV1.",
     this, SLOT(updateDecoder()), this);
+
+  rectify_property_ = new BoolProperty(
+    "Rectify", false,
+    "Remove the lens distortion of the images with the calibration of the camera, like "
+    "image_proc. Pixels that the camera does not see are transparent.",
+    this, SLOT(updateRectification()), this);
+  rectify_property_->setDisableChildrenIfFalse(true);
+  camera_info_topic_property_ = new EditableEnumProperty(
+    "Camera Info Topic", "",
+    "Topic of the sensor_msgs/msg/CameraInfo of the camera. Empty uses camera_info next to the "
+    "image topic, e.g. /camera/camera_info for /camera/image_raw/compressed.",
+    rectify_property_, SLOT(updateRectification()), this);
+  connect(
+    camera_info_topic_property_, &EditableEnumProperty::requestOptions, this,
+    &ImageOverlayDisplay::fillCameraInfoTopicOptions);
 }
 
 ImageOverlayDisplay::~ImageOverlayDisplay()
@@ -166,6 +201,8 @@ void ImageOverlayDisplay::onEnable()
 void ImageOverlayDisplay::onDisable()
 {
   unsubscribe();
+  camera_info_subscription_.reset();
+  is_camera_info_received_ = false;
   if (overlay_) {
     overlay_->hide();
   }
@@ -182,11 +219,69 @@ void ImageOverlayDisplay::reset()
 void ImageOverlayDisplay::updateTopic()
 {
   unsubscribe();
+  // The calibration that is derived from the image topic changes with it.
+  camera_info_subscription_.reset();
+  is_camera_info_received_ = false;
+  if (worker_) {
+    worker_->setCameraModel(std::nullopt);
+  }
   topic_name_ = normalizeTopicName(topic_property_->getStdString());
   if (isEnabled()) {
     subscribe();
+    subscribeCameraInfo();
     updateStatus();
   }
+}
+
+void ImageOverlayDisplay::updateRectification()
+{
+  camera_info_subscription_.reset();
+  camera_info_topic_.clear();
+  is_camera_info_received_ = false;
+  if (worker_) {
+    worker_->setCameraModel(std::nullopt);
+  }
+  if (isEnabled()) {
+    subscribeCameraInfo();
+    updateStatus();
+  }
+}
+
+void ImageOverlayDisplay::subscribeCameraInfo()
+{
+  if (!node_ || !worker_ || !rectify_property_->getBool() || camera_info_subscription_) {
+    return;
+  }
+  const std::string text = camera_info_topic_property_->getStdString();
+  camera_info_topic_ = text.empty() && !topic_name_.empty() ? cameraInfoTopicFor(topic_name_)
+                                                            : normalizeTopicName(text);
+  if (camera_info_topic_.empty()) {
+    return;
+  }
+  FrameWorker * worker = worker_.get();
+  // The calibration is usually published with every image, or latched. Best effort and volatile
+  // are compatible with both.
+  camera_info_subscription_ = node_->create_subscription<sensor_msgs::msg::CameraInfo>(
+    camera_info_topic_, rclcpp::SensorDataQoS(),
+    [this, worker](sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
+      worker->setCameraModel(toCameraModel(*msg));
+      is_camera_info_received_ = true;
+    });
+}
+
+void ImageOverlayDisplay::fillCameraInfoTopicOptions(
+  rviz_common::properties::EditableEnumProperty * property)
+{
+  property->clearOptions();
+  if (!node_) {
+    return;
+  }
+  for (const auto & [name, types] : node_->get_topic_names_and_types()) {
+    if (std::find(types.begin(), types.end(), camera_info_type) != types.end()) {
+      property->addOptionStd(name);
+    }
+  }
+  property->sortOptions();
 }
 
 void ImageOverlayDisplay::updateWidth()
@@ -307,6 +402,24 @@ void ImageOverlayDisplay::updateStatus()
 
   // The counts are those of the last maintenance period, about a second.
   const auto status = worker_->takeStatus();
+  if (!rectify_property_->getBool()) {
+    deleteStatus("Rectify");
+  } else if (!is_camera_info_received_) {
+    setStatus(
+      StatusProperty::Warn, "Rectify",
+      QString("Waiting for the calibration on '%1'.")
+        .arg(QString::fromStdString(camera_info_topic_)));
+  } else if (!status.rectification_error.empty()) {
+    setStatus(
+      StatusProperty::Error, "Rectify",
+      QString("The images are not rectified: %1")
+        .arg(QString::fromStdString(status.rectification_error)));
+  } else {
+    setStatus(
+      StatusProperty::Ok, "Rectify",
+      QString("Rectified with the calibration on '%1'.")
+        .arg(QString::fromStdString(camera_info_topic_)));
+  }
   if (!status.error.empty()) {
     setStatus(StatusProperty::Error, "Image", QString::fromStdString(status.error));
   } else if (status.frame_count == 0) {
@@ -362,6 +475,7 @@ void ImageOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   if (now - last_maintenance_time_ >= maintenance_period) {
     last_maintenance_time_ = now;
     subscribe();
+    subscribeCameraInfo();
     updateStatus();
   }
 

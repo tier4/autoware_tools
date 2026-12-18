@@ -13,6 +13,7 @@
 
   <depend>ffmpeg</depend>
   <depend>ffmpeg_image_transport_msgs</depend>
+  <depend>libopencv-dev</depend>
   <depend>pluginlib</depend>
   <depend>rclcpp</depend>
   <depend>rviz_2d_overlay_msgs</depend>

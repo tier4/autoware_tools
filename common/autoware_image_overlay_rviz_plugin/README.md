@@ -7,6 +7,7 @@ RViz2 **display plugin** that overlays the images of a topic on the 3D view, e.g
 - Supports `sensor_msgs/msg/Image`, `sensor_msgs/msg/CompressedImage` (JPEG, PNG) and `ffmpeg_image_transport_msgs/msg/FFMPEGPacket` (AV1, H.264, HEVC and other codecs of libavcodec). The type is taken from the topic.
 - Decodes on a thread of its own, so that RViz keeps rendering smoothly.
 - Scales the images to the width of the overlay, with their aspect ratio.
+- Optionally removes the lens distortion with the calibration of the camera, like image_proc.
 
 ## Usage
 
@@ -23,6 +24,8 @@ RViz2 **display plugin** that overlays the images of a topic on the 3D view, e.g
 | Width                      | Width of the image in pixels. The height follows the aspect ratio.                            |
 | Alpha                      | Opacity of the image.                                                                         |
 | Decoder                    | libavcodec decoder of an FFMPEGPacket stream, e.g. `av1_cuvid`. Empty chooses one, see below. |
+| Rectify                    | Remove the lens distortion of the images. See [Rectification](#rectification).                |
+| Rectify: Camera Info Topic | Topic of the calibration. Empty uses `camera_info` next to the image topic.                   |
 
 The Status property of the display reports the type of the topic, the images per second, the time to decode an image, the decoder in use, and packets that were dropped.
 
@@ -44,6 +47,17 @@ Measured with a 2880 x 1860 AV1 stream at 10 Hz, about 160 kB a frame, on a 20-t
 
 Scaling a frame to 480 pixels takes about 2 ms more.
 
+## Rectification
+
+With **Rectify** enabled, the images are rectified with the `sensor_msgs/msg/CameraInfo` of the camera, as image_proc does: the distortion is removed with K and D, and the image is projected with R and P.
+
+- The calibration is taken from **Camera Info Topic**, or from `camera_info` next to the image topic, e.g. `/sensing/camera/camera0/camera_info` for `/sensing/camera/camera0/image_raw/compressed`.
+- The distortion models `plumb_bob`, `rational_polynomial` and `equidistant` are supported.
+- The image is made twice as wide as the overlay, rectified, and scaled down to the overlay, so that only the pixels that are shown are remapped. This adds about 1 ms a frame to the conversion. The remapping is made again only when the calibration or the size changes.
+- The calibration is scaled to the image, so an image that is smaller than the calibration, e.g. by binning, is rectified as well, if it has the same aspect ratio.
+- The pixels that the camera does not see are transparent.
+- The Status property reports whether the images are rectified, and why not.
+
 ## Limitations
 
 - `sensor_msgs/msg/Image` is supported with the encodings `rgb8`, `bgr8`, `rgba8`, `bgra8`, `mono8` and `mono16`.
@@ -52,5 +66,5 @@ Scaling a frame to 480 pixels takes about 2 ms more.
 
 ## ROS interfaces
 
-- **Subscribes** to the selected topic, with best effort QoS.
+- **Subscribes** to the selected topic, with best effort QoS, and to the calibration while **Rectify** is enabled.
 - **Does not publish** topics.

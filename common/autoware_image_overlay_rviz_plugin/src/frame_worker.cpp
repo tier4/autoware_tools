@@ -15,6 +15,7 @@
 #include "frame_worker.hpp"
 
 #include "ffmpeg_decoder.hpp"
+#include "image_conversion.hpp"
 
 #include <chrono>
 #include <exception>
@@ -30,6 +31,9 @@ namespace
 // Packets that may wait to be decoded, about 3 s of a 10 Hz stream. More means that decoding does
 // not keep up, and the queued packets are dropped.
 constexpr std::size_t max_queued_packets = 30;
+// An image that is rectified is made this many times wider than shown, then rectified and scaled
+// down, so that the remapping does not lose detail.
+constexpr int rectification_oversampling = 2;
 // A stream that does not mark its key frames is decoded again after this many packets, at the
 // price of broken images until the next key frame.
 constexpr std::size_t max_packets_without_key_frame = 100;
@@ -61,6 +65,15 @@ void FrameWorker::setDecoderName(const std::string & name)
   if (name != decoder_name_) {
     decoder_name_ = name;
     is_decoder_name_changed_ = true;
+  }
+}
+
+void FrameWorker::setCameraModel(const std::optional<CameraModel> & model)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (model != camera_model_) {
+    camera_model_ = model;
+    is_camera_model_changed_ = true;
   }
 }
 
@@ -110,6 +123,8 @@ void FrameWorker::reset()
   is_waiting_for_key_frame_ = false;
   needs_reset_ = true;
   ++generation_;
+  // The rectifier is made again, so that its status is reported again.
+  is_camera_model_changed_ = true;
   status_ = Status{};
   total_processing_time_ = 0.0;
   processed_count_ = 0;
@@ -144,6 +159,7 @@ void FrameWorker::run()
     int width = 0;
     std::string decoder_name;
     bool is_decoder_name_changed = false;
+    std::optional<std::optional<CameraModel>> changed_camera_model;
     std::size_t generation = 0;
     {
       std::unique_lock<std::mutex> lock(mutex_);
@@ -171,7 +187,25 @@ void FrameWorker::run()
       decoder_name = decoder_name_;
       is_decoder_name_changed = is_decoder_name_changed_;
       is_decoder_name_changed_ = false;
+      if (is_camera_model_changed_) {
+        changed_camera_model = camera_model_;
+        is_camera_model_changed_ = false;
+      }
     }
+
+    std::string rectification_error;
+    if (changed_camera_model) {
+      rectifier_.reset();
+      if (*changed_camera_model) {
+        try {
+          rectifier_ = std::make_unique<Rectifier>(**changed_camera_model);
+        } catch (const std::exception & e) {
+          rectification_error = e.what();
+        }
+      }
+    }
+    // The image is made wider than shown, to be rectified.
+    const int make_width = rectifier_ ? width * rectification_oversampling : width;
 
     // The work below runs without the lock, so that the callbacks can queue more meanwhile.
     const auto start = std::chrono::steady_clock::now();
@@ -186,9 +220,9 @@ void FrameWorker::run()
           decoder_encoding_ = packet->encoding;
         }
         decoder_in_use = decoder_->decoderName();
-        image = decode(*packet, width);
+        image = decode(*packet, make_width);
       } else if (conversion) {
-        image = (*conversion)(width);
+        image = (*conversion)(make_width);
         if (!image) {
           error = "The image cannot be decoded.";
         }
@@ -196,6 +230,15 @@ void FrameWorker::run()
     } catch (const std::exception & e) {
       decoder_.reset();
       error = e.what();
+    }
+    if (image && rectifier_) {
+      try {
+        image = scaleToWidth(rectifier_->rectify(*image), width);
+      } catch (const std::exception & e) {
+        // The image is shown as it is.
+        rectification_error = e.what();
+        image = scaleToWidth(*image, width);
+      }
     }
     const double elapsed =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -215,8 +258,12 @@ void FrameWorker::run()
       image_ = std::move(image);
       ++status_.frame_count;
       status_.error.clear();
+      status_.is_rectified = rectifier_ && rectification_error.empty();
     } else if (!error.empty()) {
       status_.error = error;
+    }
+    if (changed_camera_model || !rectification_error.empty() || status_.is_rectified) {
+      status_.rectification_error = rectification_error;
     }
   }
 }

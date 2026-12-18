@@ -21,6 +21,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rviz_2d_overlay_plugins/overlay_utils.hpp>
 #include <rviz_common/display.hpp>
+#include <rviz_common/properties/bool_property.hpp>
 #include <rviz_common/properties/editable_enum_property.hpp>
 #include <rviz_common/properties/enum_property.hpp>
 #include <rviz_common/properties/float_property.hpp>
@@ -60,12 +61,16 @@ private Q_SLOTS:
   void updateOverlayGeometry();
   void updateWidth();
   void updateDecoder();
+  void updateRectification();
+  void fillCameraInfoTopicOptions(rviz_common::properties::EditableEnumProperty * property);
   void fillTopicOptions(rviz_common::properties::EditableEnumProperty * property);
 
 private:
   /// @brief Subscribes if the topic is advertised. It is retried in update() until it is.
   void subscribe();
   void unsubscribe();
+  /// @brief Subscribes to the calibration if the images are to be rectified.
+  void subscribeCameraInfo();
   void updateStatus();
 
   rclcpp::Node::SharedPtr node_;
@@ -73,6 +78,9 @@ private:
   QSize overlay_size_;
   std::unique_ptr<FrameWorker> worker_;
   rclcpp::SubscriptionBase::SharedPtr subscription_;
+  rclcpp::SubscriptionBase::SharedPtr camera_info_subscription_;
+  std::string camera_info_topic_;
+  bool is_camera_info_received_{false};
   std::string topic_name_;
   std::string topic_type_;
   std::string subscribe_error_;
@@ -85,6 +93,8 @@ private:
   rviz_common::properties::IntProperty * width_property_;
   rviz_common::properties::FloatProperty * alpha_property_;
   rviz_common::properties::StringProperty * decoder_property_;
+  rviz_common::properties::BoolProperty * rectify_property_;
+  rviz_common::properties::EditableEnumProperty * camera_info_topic_property_;
 };
 
 }  // namespace autoware::image_overlay_rviz_plugin

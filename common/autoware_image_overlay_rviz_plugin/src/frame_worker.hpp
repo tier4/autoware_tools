@@ -15,6 +15,8 @@
 #ifndef FRAME_WORKER_HPP_
 #define FRAME_WORKER_HPP_
 
+#include "rectifier.hpp"
+
 #include <QImage>
 
 #include <condition_variable>
@@ -59,6 +61,9 @@ public:
     std::string decoder;
     /// Why the latest image could not be made, empty if it could.
     std::string error;
+    /// Whether the images are rectified, and why not if they should be.
+    bool is_rectified{false};
+    std::string rectification_error;
     /// Images made since the last call to takeStatus().
     std::size_t frame_count{0};
     /// Packets that were dropped since the last call to takeStatus(), because decoding did not
@@ -76,6 +81,10 @@ public:
 
   /// @brief Width of the images that are made. It applies from the next image.
   void setWidth(int width);
+
+  /// @brief Calibration with which the images are rectified, or std::nullopt to show them as they
+  /// are.
+  void setCameraModel(const std::optional<CameraModel> & model);
 
   /// @brief libavcodec decoder for the video packets, e.g. `av1_cuvid`. Empty chooses one by the
   /// encoding. The decoder is created again with the next packet.
@@ -116,6 +125,8 @@ private:
   int width_{480};
   std::string decoder_name_;
   bool is_decoder_name_changed_{false};
+  std::optional<CameraModel> camera_model_;
+  bool is_camera_model_changed_{false};
   std::optional<QImage> image_;
   Status status_;
   double total_processing_time_{0.0};
@@ -127,6 +138,7 @@ private:
   // Only used by the worker thread.
   std::unique_ptr<FfmpegDecoder> decoder_;
   std::string decoder_encoding_;
+  std::unique_ptr<Rectifier> rectifier_;
 
   std::thread thread_;
 };
