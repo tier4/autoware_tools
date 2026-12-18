@@ -82,6 +82,11 @@ struct GraphStyle
   std::vector<ReferenceLine> reference_lines;
 };
 
+/// @brief Text of a value of the graph with the given number of decimals, e.g. for the legend.
+/// A value that the decimals round to zero is `0`, and a very large value is in scientific
+/// notation.
+QString formatValue(double value, int decimals);
+
 /// @brief Draws a scrolling line graph into `rect`.
 ///
 /// This only depends on QPainter, so the same graph can be drawn on an RViz overlay texture or in

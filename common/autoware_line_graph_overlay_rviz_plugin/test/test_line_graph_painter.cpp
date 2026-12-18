@@ -228,6 +228,19 @@ private:
 
 std::unique_ptr<QGuiApplication> LineGraphPainterTest::application_;
 
+TEST(FormatValue, ShowsTinyValuesAsZero)
+{
+  // The noise of a signal that stands still.
+  EXPECT_EQ(formatValue(-2.79e-107, 2), "0.00");
+  EXPECT_EQ(formatValue(3.16e-106, 2), "0.00");
+  EXPECT_EQ(formatValue(-0.004, 2), "0.00");
+  EXPECT_EQ(formatValue(0.006, 2), "0.01");
+  EXPECT_EQ(formatValue(-1.5, 1), "-1.5");
+  EXPECT_EQ(formatValue(0.00012, 5), "0.00012");
+  EXPECT_EQ(formatValue(2.5e7, 2), "2.5e+07");
+  EXPECT_EQ(formatValue(std::numeric_limits<double>::quiet_NaN(), 2), "--");
+}
+
 TEST_F(LineGraphPainterTest, DrawsLineAcrossTimeWindow)
 {
   const Extent extent = drawAndMeasureLine(flat_line);

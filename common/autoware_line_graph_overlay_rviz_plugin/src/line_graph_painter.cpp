@@ -141,18 +141,6 @@ QString formatTimeLabel(const double time, const int decimals)
   return QStringLiteral("-") + QString::number(std::abs(time), 'f', decimals) + QStringLiteral("s");
 }
 
-QString formatValue(const double value, const int decimals)
-{
-  if (!std::isfinite(value)) {
-    return QStringLiteral("--");
-  }
-  const double magnitude = std::abs(value);
-  if (magnitude >= 1e6 || (magnitude > 0.0 && magnitude < 1e-4)) {
-    return QString::number(value, 'g', 3);
-  }
-  return QString::number(value, 'f', decimals);
-}
-
 /// @brief Draws text with a dark offset copy behind it so that it stays readable on any scene.
 void drawShadowedText(
   QPainter & painter, const QRectF & rect, const int flags, const QString & text,
@@ -240,6 +228,23 @@ struct ValueAxis
   double label_width{0.0};
 };
 }  // namespace
+
+QString formatValue(const double value, const int decimals)
+{
+  if (!std::isfinite(value)) {
+    return QStringLiteral("--");
+  }
+  const double magnitude = std::abs(value);
+  // A value that the decimals round to zero is shown as zero, without a sign, e.g. the noise of a
+  // signal that stands still, instead of 1.2e-17 or -0.00.
+  if (magnitude < 0.5 * std::pow(10.0, -decimals)) {
+    return QString::number(0.0, 'f', decimals);
+  }
+  if (magnitude >= 1e6) {
+    return QString::number(value, 'g', 3);
+  }
+  return QString::number(value, 'f', decimals);
+}
 
 void drawLineGraph(
   QPainter & painter, const QRectF & rect, const std::vector<GraphSeries> & series,
