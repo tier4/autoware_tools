@@ -3,14 +3,13 @@
 <package format="3">
   <name>autoware_line_graph_overlay_rviz_plugin</name>
   <version>0.8.0</version>
-  <description>RViz2 displays that overlay graphs on the 3D view: a scrolling line graph of numeric topic fields (e.g. velocity, TTC), and the velocity along a trajectory.</description>
+  <description>RViz2 display that overlays a scrolling line graph of numeric topic fields (e.g. velocity, TTC) on the 3D view.</description>
   <maintainer email="naoto.hiramatsu@tier4.jp">Naoto Hiramatsu</maintainer>
   <license>Apache License 2.0</license>
 
   <buildtool_depend>ament_cmake_auto</buildtool_depend>
   <buildtool_depend>autoware_cmake</buildtool_depend>
 
-  <depend>autoware_planning_msgs</depend>
   <depend>pluginlib</depend>
   <depend>rclcpp</depend>
   <depend>rcpputils</depend>
