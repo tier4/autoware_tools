@@ -1,0 +1,7 @@
+<library path="autoware_planning_factor_overlay_rviz_plugin">
+  <class name="autoware_planning_factor_overlay_rviz_plugin/PlanningFactorOverlay"
+    type="autoware::planning_factor_overlay_rviz_plugin::PlanningFactorOverlayDisplay"
+    base_class_type="rviz_common::Display">
+    <description>Overlays the velocity factors and the steering factors on the 3D view, as a strip of the road ahead and a list.</description>
+  </class>
+</library>
