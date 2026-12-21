@@ -48,11 +48,11 @@ struct Ticks
 
 /// @brief Range of the value axis.
 ///
-/// An end that is not fixed follows the finite values inside the time window and the reference
-/// lines, with some headroom.
+/// An end that is not fixed follows the finite values between `x_min` and `x_max` and the
+/// reference lines, with some headroom.
 ValueRange computeRange(
   const std::vector<GraphSeries> & series, const std::vector<ReferenceLine> & reference_lines,
-  const Axis axis, const double time_window, const std::optional<double> & fixed_min,
+  const Axis axis, const double x_min, const double x_max, const std::optional<double> & fixed_min,
   const std::optional<double> & fixed_max)
 {
   double min = std::numeric_limits<double>::infinity();
@@ -62,7 +62,7 @@ ValueRange computeRange(
       continue;
     }
     for (const auto & point : s.points) {
-      if (point.x() < -time_window || point.x() > 0.0 || !std::isfinite(point.y())) {
+      if (point.x() < x_min || point.x() > x_max || !std::isfinite(point.y())) {
         continue;
       }
       min = std::min(min, point.y());
@@ -135,10 +135,12 @@ Ticks computeTicks(const ValueRange & range, const int target_count)
   return ticks;
 }
 
-/// @brief Label of a tick of the time axis, e.g. `-15s`.
-QString formatTimeLabel(const double time, const int decimals)
+/// @brief Label of a tick of the horizontal axis, e.g. `-15s` in the past and `+15s` ahead.
+QString formatTimeLabel(
+  const double time, const int decimals, const QString & unit = QStringLiteral("s"))
 {
-  return QStringLiteral("-") + QString::number(std::abs(time), 'f', decimals) + QStringLiteral("s");
+  return (time > 0.0 ? QStringLiteral("+") : QStringLiteral("-")) +
+         QString::number(std::abs(time), 'f', decimals) + unit;
 }
 
 /// @brief Draws text with a dark offset copy behind it so that it stays readable on any scene.
@@ -266,6 +268,9 @@ void drawLineGraph(
   const QFontMetricsF metrics(font);
 
   const double time_window = std::max(style.time_window, 1e-3);
+  const bool is_ahead = style.x_axis == XAxis::AHEAD;
+  const double x_min = is_ahead ? 0.0 : -time_window;
+  const double x_max = is_ahead ? time_window : 0.0;
   const double padding = std::max(4.0, metrics.height() * 0.4);
   const double label_gap = 4.0;
 
@@ -308,7 +313,7 @@ void drawLineGraph(
                            const std::optional<double> & fixed_max) {
     ValueAxis value_axis;
     value_axis.range =
-      computeRange(series, style.reference_lines, axis, time_window, fixed_min, fixed_max);
+      computeRange(series, style.reference_lines, axis, x_min, x_max, fixed_min, fixed_max);
     value_axis.ticks = computeTicks(value_axis.range, tick_count);
     for (const double value : value_axis.ticks.values) {
       value_axis.label_width = std::max(
@@ -342,7 +347,7 @@ void drawLineGraph(
   const QRectF plot(plot_left, plot_top, plot_width, plot_height);
 
   const auto to_pixel_x = [&](const double time) {
-    const double x = plot.right() + time / time_window * plot.width();
+    const double x = (is_ahead ? plot.left() : plot.right()) + time / time_window * plot.width();
     return std::min(x, plot.right() + plot.width());
   };
   const auto to_pixel_y = [&](const double value, const Axis axis) {
@@ -377,10 +382,10 @@ void drawLineGraph(
     }
   }
 
-  // Time grid and labels. The labels are placed from "now" to the left, and a label that would
-  // touch its neighbor is left out.
+  // Time grid and labels. The labels are placed from "now" to the left, or to the right if the
+  // axis is of what lies ahead, and a label that would touch its neighbor is left out.
   const double widest_time_label_width =
-    metrics.horizontalAdvance(formatTimeLabel(-time_window, 0));
+    metrics.horizontalAdvance(formatTimeLabel(-time_window, 0, style.x_unit));
   const int time_tick_count =
     std::clamp(static_cast<int>(plot.width() / (widest_time_label_width * 2.5)), 1, 10);
   const double time_step = niceStep(time_window / time_tick_count);
@@ -388,9 +393,10 @@ void drawLineGraph(
     std::clamp(static_cast<int>(std::ceil(-std::log10(time_step) - 1e-9)), 0, 3);
   const double time_label_gap = metrics.horizontalAdvance(QLatin1Char('0'));
   double free_right = rect.right();
+  double free_left = rect.left();
   for (int i = 0; i <= 2 * time_tick_count; ++i) {
-    const double time = -i * time_step;
-    if (time < -time_window * (1.0 + 1e-9)) {
+    const double time = (is_ahead ? i : -i) * time_step;
+    if (std::abs(time) > time_window * (1.0 + 1e-9)) {
       break;
     }
     const double x = to_pixel_x(time);
@@ -399,16 +405,34 @@ void drawLineGraph(
       painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
     }
 
-    const QString text = i == 0 ? QStringLiteral("now") : formatTimeLabel(time, time_decimals);
+    const QString text =
+      i == 0 ? style.x_origin_label : formatTimeLabel(time, time_decimals, style.x_unit);
     const double width = metrics.horizontalAdvance(text);
-    // "now" ends at the right edge of the plot and the other labels are centered on their tick.
-    const double left = i == 0 ? plot.right() - width : x - width / 2.0;
-    if (left < rect.left() + 1.0 || left + width > free_right) {
-      continue;
+    double left = x - width / 2.0;
+    if (is_ahead) {
+      // The label of the origin begins at the left edge of the plot, the label of a tick at the
+      // end of the axis ends at the right edge, and the other labels are centered on their tick.
+      if (i == 0) {
+        left = plot.left();
+      } else if (x > plot.right() - 0.5) {
+        left = plot.right() - width;
+      }
+      if (left < free_left || left + width > rect.right() - 1.0) {
+        continue;
+      }
+      free_left = left + width + time_label_gap;
+    } else {
+      // "now" ends at the right edge of the plot and the other labels are centered on their tick.
+      if (i == 0) {
+        left = plot.right() - width;
+      }
+      if (left < rect.left() + 1.0 || left + width > free_right) {
+        continue;
+      }
+      free_right = left - time_label_gap;
     }
     const QRectF label_rect(left, plot.bottom(), width + 1.0, metrics.height());
     drawShadowedText(painter, label_rect, Qt::AlignLeft | Qt::AlignTop, text, text_color);
-    free_right = left - time_label_gap;
   }
   painter.setPen(QPen(axis_color, 1.0));
   painter.drawLine(plot.bottomLeft(), plot.bottomRight());
@@ -461,7 +485,7 @@ void drawLineGraph(
       segment.clear();
     };
 
-    // Last finite point that is older than the time window, used to reach the left edge.
+    // Last finite point that is before the left end of the axis, used to reach the left edge.
     std::optional<QPointF> before_window;
     for (const auto & point : s.points) {
       if (!std::isfinite(point.x()) || !std::isfinite(point.y())) {
@@ -469,14 +493,14 @@ void drawLineGraph(
         before_window.reset();
         continue;
       }
-      if (point.x() < -time_window) {
+      if (point.x() < x_min) {
         before_window = point;
         continue;
       }
       if (before_window) {
-        const double ratio = (-time_window - before_window->x()) / (point.x() - before_window->x());
+        const double ratio = (x_min - before_window->x()) / (point.x() - before_window->x());
         const double edge_value = before_window->y() + ratio * (point.y() - before_window->y());
-        decimator.add(QPointF(to_pixel_x(-time_window), to_pixel_y(edge_value, s.axis)));
+        decimator.add(QPointF(to_pixel_x(x_min), to_pixel_y(edge_value, s.axis)));
         before_window.reset();
       }
       decimator.add(QPointF(to_pixel_x(point.x()), to_pixel_y(point.y(), s.axis)));
@@ -508,8 +532,8 @@ void drawLineGraph(
   }
 
   // Legend inside the plot: one row per series with a piece of its line, its label and its latest
-  // value. A line that is plotted against the right axis is marked. Only the rows that fit into
-  // the plot are drawn.
+  // value, which is the first one if the axis is of what lies ahead. A line that is plotted
+  // against the right axis is marked. Only the rows that fit into the plot are drawn.
   const double row_height = legend_metrics.height();
   const double swatch_width = row_height * 1.2;
   const double swatch_gap = row_height * 0.4;
@@ -522,8 +546,8 @@ void drawLineGraph(
     double text_width = 0.0;
     for (int i = 0; i < row_count; ++i) {
       const auto & points = series[i].points;
-      const double latest =
-        points.empty() ? std::numeric_limits<double>::quiet_NaN() : points.back().y();
+      const double latest = points.empty() ? std::numeric_limits<double>::quiet_NaN()
+                                           : (is_ahead ? points.front() : points.back()).y();
       const int decimals = std::clamp(axis_of(series[i].axis).ticks.decimals + 1, 2, 6);
       // The value is kept in full, and the label is shortened if the row is too long.
       const QString value_text =

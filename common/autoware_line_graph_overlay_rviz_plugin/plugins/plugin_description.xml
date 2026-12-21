@@ -4,4 +4,9 @@
     base_class_type="rviz_common::Display">
     <description>Overlays a scrolling line graph of numeric topic fields on the 3D view.</description>
   </class>
+  <class name="autoware_line_graph_overlay_rviz_plugin/TrajectoryVelocityOverlay"
+    type="autoware::line_graph_overlay_rviz_plugin::TrajectoryVelocityOverlayDisplay"
+    base_class_type="rviz_common::Display">
+    <description>Overlays a graph of the velocity along a trajectory on the 3D view, against the time or the distance ahead.</description>
+  </class>
 </library>

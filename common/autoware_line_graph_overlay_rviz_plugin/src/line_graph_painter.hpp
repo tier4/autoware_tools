@@ -31,11 +31,21 @@ namespace autoware::line_graph_overlay_rviz_plugin
 /// values of another unit or magnitude. It is only drawn if something is plotted against it.
 enum class Axis { LEFT, RIGHT };
 
+/// @brief What the horizontal axis shows.
+enum class XAxis {
+  /// The past, for a scrolling graph: x is from minus the length of the axis at the left end to 0
+  /// at the right end, which is "now".
+  PAST,
+  /// What lies ahead, for a profile such as the velocity along a trajectory: x is from 0 at the
+  /// left end to the length of the axis at the right end.
+  AHEAD,
+};
+
 struct GraphSeries
 {
   QString label;
   QColor color;
-  /// x: seconds relative to the right edge of the graph (0 is "now", negative is the past),
+  /// x: seconds relative to "now" (negative is the past), or with XAxis::AHEAD how far ahead,
   /// y: value. Points must be ordered by x. A non-finite y breaks the line at that point.
   std::vector<QPointF> points;
   Axis axis{Axis::LEFT};
@@ -59,15 +69,21 @@ struct GraphStyle
 {
   /// Text shown above the plot. No row is taken for it if it is empty.
   QString title;
-  /// Length of the time axis in seconds.
+  XAxis x_axis{XAxis::PAST};
+  /// Length of the horizontal axis, in seconds for a time axis.
   double time_window{10.0};
+  /// Unit in the labels of the horizontal axis, e.g. `m` for an axis of distance.
+  QString x_unit{QStringLiteral("s")};
+  /// Label of the tick at x = 0.
+  QString x_origin_label{QStringLiteral("now")};
   /// Opacity of the dark backdrop; 0 draws only the lines, axes and labels.
   double background_alpha{0.3};
   double line_width{2.0};
   /// Size of the title and of the axis labels in pixels.
   int font_size{12};
-  /// The legend lists the label and the latest value of each series. It is drawn inside the plot,
-  /// so it takes no room from it.
+  /// The legend lists the label and the latest value of each series, or with XAxis::AHEAD its
+  /// first value, which is the nearest one. It is drawn inside the plot, so it takes no room
+  /// from it.
   bool show_legend{true};
   /// Size of the legend and of the labels of the reference lines in pixels.
   int legend_font_size{10};
@@ -87,7 +103,7 @@ struct GraphStyle
 /// notation.
 QString formatValue(double value, int decimals);
 
-/// @brief Draws a scrolling line graph into `rect`.
+/// @brief Draws a line graph into `rect`: a scrolling one, or a profile with XAxis::AHEAD.
 ///
 /// This only depends on QPainter, so the same graph can be drawn on an RViz overlay texture or in
 /// the paintEvent of a QWidget.
