@@ -37,7 +37,8 @@ Factor velocityFactor(const double distance, const bool is_stopped, const std::s
 {
   Factor factor;
   factor.kind = Factor::Kind::VELOCITY;
-  factor.behavior = behavior;
+  factor.module = behavior;
+  factor.action = is_stopped ? "stop" : "slow down";
   factor.is_active = is_stopped;
   factor.distance = distance;
   factor.end_distance = distance;
@@ -49,7 +50,8 @@ Factor steeringFactor(
 {
   Factor factor;
   factor.kind = Factor::Kind::STEERING;
-  factor.behavior = "lane-change";
+  factor.module = "lane_change";
+  factor.action = "shift";
   factor.is_active = is_turning;
   factor.distance = start;
   factor.end_distance = end;
@@ -188,7 +190,7 @@ TEST_F(FactorPainterTest, PutsVelocityFactorAtItsDistance)
   style.rows = 0;
   const QRectF strip = stripRect(style);
   const auto center_of = [&style](const double distance, const bool is_stopped) {
-    const QColor color = is_stopped ? factor_colors::stopped : factor_colors::approaching;
+    const QColor color = is_stopped ? factor_colors::stop : factor_colors::slow_down;
     const auto columns =
       stripColumns(draw({velocityFactor(distance, is_stopped, "")}, style), style, color);
     EXPECT_GE(columns.first, 0) << distance;
@@ -214,10 +216,10 @@ TEST_F(FactorPainterTest, ColorsVelocityFactorByItsStatus)
   style.rows = 0;
   const QImage stopped = draw({velocityFactor(30.0, true, "")}, style);
   const QImage approaching = draw({velocityFactor(30.0, false, "")}, style);
-  EXPECT_GT(countColor(stopped, factor_colors::stopped, 0, stopped.height()), 20);
-  EXPECT_EQ(countColor(stopped, factor_colors::approaching, 0, stopped.height()), 0);
-  EXPECT_GT(countColor(approaching, factor_colors::approaching, 0, approaching.height()), 10);
-  EXPECT_EQ(countColor(approaching, factor_colors::stopped, 0, approaching.height()), 0);
+  EXPECT_GT(countColor(stopped, factor_colors::stop, 0, stopped.height()), 20);
+  EXPECT_EQ(countColor(stopped, factor_colors::slow_down, 0, stopped.height()), 0);
+  EXPECT_GT(countColor(approaching, factor_colors::slow_down, 0, approaching.height()), 10);
+  EXPECT_EQ(countColor(approaching, factor_colors::stop, 0, approaching.height()), 0);
 }
 
 TEST_F(FactorPainterTest, DrawsFactorBeyondRangeFainterAtTheEnd)
@@ -226,7 +228,7 @@ TEST_F(FactorPainterTest, DrawsFactorBeyondRangeFainterAtTheEnd)
   style.rows = 0;
   const QImage beyond = draw({velocityFactor(250.0, false, "")}, style);
   // It is not drawn in its full color, but it is drawn, at the right end of the strip.
-  EXPECT_EQ(countColor(beyond, factor_colors::approaching, 0, beyond.height()), 0);
+  EXPECT_EQ(countColor(beyond, factor_colors::slow_down, 0, beyond.height()), 0);
   const QImage empty = draw({}, style);
   EXPECT_NE(beyond, empty);
   const QRectF strip = stripRect(style);
@@ -259,7 +261,7 @@ TEST_F(FactorPainterTest, DrawsSteeringFactorAsSection)
 
   // The direction changes the drawing, and so does whether the vehicle is turning.
   EXPECT_NE(draw({steeringFactor(25.0, 75.0, Factor::Direction::RIGHT, true)}, style), image);
-  EXPECT_NE(draw({steeringFactor(25.0, 75.0, Factor::Direction::STRAIGHT, true)}, style), image);
+  EXPECT_NE(draw({steeringFactor(25.0, 75.0, Factor::Direction::NONE, true)}, style), image);
   EXPECT_NE(draw({steeringFactor(25.0, 75.0, Factor::Direction::LEFT, false)}, style), image);
 
   // A section that the vehicle is in begins at the vehicle.
@@ -282,20 +284,20 @@ TEST_F(FactorPainterTest, ListsNearestFactorsAndCountsTheRest)
 
   // A row has the symbol and the distance of its factor in the color of the factor.
   const std::vector<Factor> one = {velocityFactor(18.2, true, "traffic-signal")};
-  const int one_stop = list_pixels(one, factor_colors::stopped);
+  const int one_stop = list_pixels(one, factor_colors::stop);
   EXPECT_GT(one_stop, 30);
-  EXPECT_EQ(list_pixels(one, factor_colors::approaching), 0);
+  EXPECT_EQ(list_pixels(one, factor_colors::slow_down), 0);
 
   // Three factors fill the three rows.
   std::vector<Factor> factors = {
     velocityFactor(18.2, true, "traffic-signal"), velocityFactor(42.0, true, "stop-sign"),
     velocityFactor(60.0, true, "crosswalk")};
-  EXPECT_GT(list_pixels(factors, factor_colors::stopped), 2 * one_stop);
+  EXPECT_GT(list_pixels(factors, factor_colors::stop), 2 * one_stop);
   // With a fourth one the last row says how many are left out, so only two are listed.
   factors.push_back(velocityFactor(80.0, true, "intersection"));
-  const int listed = list_pixels(factors, factor_colors::stopped);
+  const int listed = list_pixels(factors, factor_colors::stop);
   EXPECT_GT(listed, one_stop);
-  EXPECT_LT(listed, list_pixels({factors[0], factors[1], factors[2]}, factor_colors::stopped));
+  EXPECT_LT(listed, list_pixels({factors[0], factors[1], factors[2]}, factor_colors::stop));
   // More factors change the count that is shown, not the rows.
   const QImage four = draw(factors, style);
   factors.push_back(velocityFactor(90.0, true, "merge"));
@@ -312,6 +314,52 @@ TEST_F(FactorPainterTest, SaysWhyTheListIsEmpty)
   // With factors there is nothing to say.
   style.has_data = true;
   EXPECT_NE(draw({velocityFactor(10.0, false, "crosswalk")}, style), no_factors);
+}
+
+TEST_F(FactorPainterTest, ListsModuleAndAction)
+{
+  const FactorOverlayStyle style;
+  Factor factor = velocityFactor(10.0, true, "obstacle_stop");
+  const QImage image = draw({factor}, style);
+  factor.module = "traffic_light_stop";
+  EXPECT_NE(draw({factor}, style), image);
+  factor.module = "obstacle_stop";
+  factor.action = "halt";
+  EXPECT_NE(draw({factor}, style), image);
+  // A module without a name is still listed.
+  factor.module.clear();
+  EXPECT_NE(draw({factor}, style), draw({}, style));
+}
+
+TEST_F(FactorPainterTest, ListsCountOfFactorsThatAreAlike)
+{
+  const FactorOverlayStyle style;
+  Factor factor = velocityFactor(10.0, true, "validator");
+  const QImage once = draw({factor}, style);
+  factor.count = 2;
+  const QImage twice = draw({factor}, style);
+  EXPECT_NE(twice, once);
+  factor.count = 3;
+  EXPECT_NE(draw({factor}, style), twice);
+}
+
+TEST_F(FactorPainterTest, ListsDetailInRoomThatModuleLeaves)
+{
+  const FactorOverlayStyle style;
+  Factor factor = velocityFactor(10.0, true, "validator");
+  const QImage without_detail = draw({factor}, style);
+  factor.detail = "red_light_violation";
+  const QImage with_detail = draw({factor}, style);
+  EXPECT_NE(with_detail, without_detail);
+  factor.detail = "collision";
+  EXPECT_NE(draw({factor}, style), with_detail);
+
+  // A module that fills the row leaves no room, and its detail is left out.
+  factor.module = std::string(80, 'm');
+  factor.detail.clear();
+  const QImage long_module = draw({factor}, style);
+  factor.detail = "red_light_violation";
+  EXPECT_EQ(draw({factor}, style), long_module);
 }
 
 TEST_F(FactorPainterTest, FormatsDistance)
@@ -331,8 +379,8 @@ TEST_F(FactorPainterTest, FormatsDistance)
 
 TEST_F(FactorPainterTest, ColorsFactorByKindAndStatus)
 {
-  EXPECT_EQ(factorColor(velocityFactor(1.0, true, "")), factor_colors::stopped);
-  EXPECT_EQ(factorColor(velocityFactor(1.0, false, "")), factor_colors::approaching);
+  EXPECT_EQ(factorColor(velocityFactor(1.0, true, "")), factor_colors::stop);
+  EXPECT_EQ(factorColor(velocityFactor(1.0, false, "")), factor_colors::slow_down);
   EXPECT_EQ(
     factorColor(steeringFactor(1.0, 2.0, Factor::Direction::LEFT, true)), factor_colors::steering);
 }

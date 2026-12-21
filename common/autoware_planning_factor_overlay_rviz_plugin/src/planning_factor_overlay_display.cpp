@@ -21,10 +21,11 @@
 #include <rviz_common/ros_integration/ros_node_abstraction_iface.hpp>
 #include <rviz_rendering/render_system.hpp>
 
+#include <algorithm>
 #include <exception>
 #include <memory>
 #include <string>
-#include <type_traits>
+#include <vector>
 
 namespace autoware::planning_factor_overlay_rviz_plugin
 {
@@ -38,6 +39,8 @@ enum Anchor { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT };
 /// The factors are published with every planning cycle, so those of a message that is older than
 /// this no longer apply.
 constexpr std::chrono::milliseconds factor_timeout{1000};
+constexpr std::chrono::seconds discovery_period{1};
+constexpr char planning_factor_type[] = "autoware_internal_planning_msgs/msg/PlanningFactorArray";
 }  // namespace
 
 PlanningFactorOverlayDisplay::PlanningFactorOverlayDisplay()
@@ -47,15 +50,15 @@ PlanningFactorOverlayDisplay::PlanningFactorOverlayDisplay()
   using rviz_common::properties::IntProperty;
   using rviz_common::properties::StringProperty;
 
-  velocity_topic_property_ = new StringProperty(
-    "Velocity Factors Topic", "/api/planning/velocity_factors",
-    "Topic of the autoware_adapi_v1_msgs/msg/VelocityFactorArray with the points at which the "
-    "vehicle stops or slows down. Empty to leave them out.",
+  topic_prefix_property_ = new StringProperty(
+    "Topic Prefix", "/planning/planning_factors/",
+    "Beginning of the topics with the autoware_internal_planning_msgs/msg/PlanningFactorArray of "
+    "the planning modules. Every such topic is read, also one that is advertised later.",
     this, SLOT(updateTopics()), this);
-  steering_topic_property_ = new StringProperty(
-    "Steering Factors Topic", "/api/planning/steering_factors",
-    "Topic of the autoware_adapi_v1_msgs/msg/SteeringFactorArray with the sections along which "
-    "the vehicle steers. Empty to leave them out.",
+  exclude_property_ = new StringProperty(
+    "Exclude", "",
+    "Modules that are left out: comma separated words, and a topic whose name contains one of "
+    "them is not read, e.g. safety_planner, validator. Empty to read every module.",
     this, SLOT(updateTopics()), this);
 
   anchor_property_ = new EnumProperty(
@@ -166,8 +169,9 @@ void PlanningFactorOverlayDisplay::onDisable()
 void PlanningFactorOverlayDisplay::reset()
 {
   rviz_common::Display::reset();
-  velocity_factors_.reset();
-  steering_factors_.reset();
+  for (auto & [topic, source] : sources_) {
+    source.message.reset();
+  }
   requestRepaint();
 }
 
@@ -177,84 +181,78 @@ void PlanningFactorOverlayDisplay::updateTopics()
     return;
   }
   unsubscribe();
-  velocity_factors_.reset();
-  steering_factors_.reset();
   subscribe();
   requestRepaint();
 }
 
 void PlanningFactorOverlayDisplay::subscribe()
 {
-  if (!node_) {
-    return;
-  }
-  // The callbacks run on the GUI thread, because RViz spins its node from the render loop.
-  const auto subscribe_to =
-    [this](const std::string & topic, const QString & name, const auto & callback) {
-      using Message = typename std::decay_t<decltype(callback)>::Message;
-      typename rclcpp::Subscription<Message>::SharedPtr subscription;
-      if (topic.empty()) {
-        setStatus(StatusProperty::Ok, name, "Left out.");
-        return subscription;
-      }
-      try {
-        subscription = node_->create_subscription<Message>(topic, rclcpp::QoS{1}, callback);
-        setStatus(StatusProperty::Warn, name, "No message received.");
-      } catch (const std::exception & e) {
-        setStatus(StatusProperty::Error, name, QString("Cannot subscribe: %1").arg(e.what()));
-      }
-      return subscription;
-    };
-
-  struct VelocityCallback
-  {
-    using Message = VelocityFactorArray;
-    PlanningFactorOverlayDisplay * display;
-    void operator()(const VelocityFactorArray::ConstSharedPtr message) const
-    {
-      display->velocity_factors_ = Received<VelocityFactorArray>{message, Clock::now()};
-      display->setStatus(
-        StatusProperty::Ok, "Velocity Factors", QString("%1 factors").arg(message->factors.size()));
-      display->requestRepaint();
-    }
-  };
-  struct SteeringCallback
-  {
-    using Message = SteeringFactorArray;
-    PlanningFactorOverlayDisplay * display;
-    void operator()(const SteeringFactorArray::ConstSharedPtr message) const
-    {
-      display->steering_factors_ = Received<SteeringFactorArray>{message, Clock::now()};
-      display->setStatus(
-        StatusProperty::Ok, "Steering Factors", QString("%1 factors").arg(message->factors.size()));
-      display->requestRepaint();
-    }
-  };
-
-  velocity_subscription_ = subscribe_to(
-    velocity_topic_property_->getStdString(), "Velocity Factors", VelocityCallback{this});
-  steering_subscription_ = subscribe_to(
-    steering_topic_property_->getStdString(), "Steering Factors", SteeringCallback{this});
+  discoverTopics();
 }
 
 void PlanningFactorOverlayDisplay::unsubscribe()
 {
-  velocity_subscription_.reset();
-  steering_subscription_.reset();
+  sources_.clear();
+}
+
+void PlanningFactorOverlayDisplay::discoverTopics()
+{
+  last_discovery_time_ = Clock::now();
+  if (!node_) {
+    return;
+  }
+  const std::string prefix = topic_prefix_property_->getStdString();
+  const std::string exclude = exclude_property_->getStdString();
+  if (prefix.empty()) {
+    setStatus(StatusProperty::Warn, "Topics", "The topic prefix is empty, so no module is read.");
+    return;
+  }
+
+  for (const auto & [topic, types] : node_->get_topic_names_and_types()) {
+    if (
+      topic.compare(0, prefix.size(), prefix) != 0 || sources_.count(topic) != 0 ||
+      std::find(types.begin(), types.end(), planning_factor_type) == types.end() ||
+      isExcluded(topic, exclude)) {
+      continue;
+    }
+    Source & source = sources_[topic];
+    Source * target = &source;
+    try {
+      // The callbacks run on the GUI thread, because RViz spins its node from the render loop.
+      // The latest factors are all that is shown, so the queue holds one message. Best effort
+      // matches a publisher whether it publishes reliably or not.
+      source.subscription = node_->create_subscription<PlanningFactorArray>(
+        topic, rclcpp::QoS{1}.best_effort(),
+        [this, target](const PlanningFactorArray::ConstSharedPtr message) {
+          target->message = message;
+          target->time = Clock::now();
+          requestRepaint();
+        });
+    } catch (const std::exception & e) {
+      sources_.erase(topic);
+      setStatus(
+        StatusProperty::Error, "Topics",
+        QString("Cannot subscribe to %1: %2").arg(topic.c_str()).arg(e.what()));
+      return;
+    }
+  }
+  if (sources_.empty()) {
+    setStatus(
+      StatusProperty::Warn, "Topics",
+      QString("No topic of planning factors begins with %1.").arg(prefix.c_str()));
+  } else {
+    setStatus(StatusProperty::Ok, "Topics", QString("%1 modules").arg(sources_.size()));
+  }
 }
 
 void PlanningFactorOverlayDisplay::dropStaleFactors()
 {
   const auto now = Clock::now();
-  if (velocity_factors_ && now - velocity_factors_->time > factor_timeout) {
-    velocity_factors_.reset();
-    setStatus(StatusProperty::Warn, "Velocity Factors", "No message received for 1 s.");
-    requestRepaint();
-  }
-  if (steering_factors_ && now - steering_factors_->time > factor_timeout) {
-    steering_factors_.reset();
-    setStatus(StatusProperty::Warn, "Steering Factors", "No message received for 1 s.");
-    requestRepaint();
+  for (auto & [topic, source] : sources_) {
+    if (source.message && now - source.time > factor_timeout) {
+      source.message.reset();
+      requestRepaint();
+    }
   }
 }
 
@@ -287,6 +285,9 @@ void PlanningFactorOverlayDisplay::updateOverlayGeometry()
 
 void PlanningFactorOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
 {
+  if (isEnabled() && Clock::now() - last_discovery_time_ > discovery_period) {
+    discoverTopics();
+  }
   dropStaleFactors();
   if (!overlay_ || !needs_repaint_) {
     return;
@@ -298,7 +299,13 @@ void PlanningFactorOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   style.background_alpha = background_alpha_property_->getFloat();
   style.range = range_property_->getFloat();
   style.rows = rows_property_->getInt();
-  style.has_data = velocity_factors_.has_value() || steering_factors_.has_value();
+  std::vector<ModuleFactors> modules;
+  for (const auto & [topic, source] : sources_) {
+    if (source.message) {
+      modules.push_back({moduleName(topic), source.message});
+    }
+  }
+  style.has_data = !modules.empty();
 
   const QSize size = measureFactorOverlay(style).expandedTo(QSize(1, 1));
   if (size != overlay_size_) {
@@ -311,9 +318,7 @@ void PlanningFactorOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   }
   needs_repaint_ = false;
 
-  const auto factors = mergeFactors(
-    velocity_factors_ ? velocity_factors_->message.get() : nullptr,
-    steering_factors_ ? steering_factors_->message.get() : nullptr);
+  const auto factors = mergeFactors(modules);
 
   // The painter must be destroyed before the pixel buffer is unlocked, hence this order.
   rviz_2d_overlay_plugins::ScopedPixelBuffer buffer = overlay_->getBuffer();

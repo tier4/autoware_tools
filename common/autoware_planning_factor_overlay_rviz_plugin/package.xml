@@ -3,14 +3,14 @@
 <package format="3">
   <name>autoware_planning_factor_overlay_rviz_plugin</name>
   <version>0.8.0</version>
-  <description>RViz2 display that overlays the velocity factors and the steering factors of the AD API on the 3D view, as a strip of the road ahead and a list.</description>
+  <description>RViz2 display that overlays the planning factors on the 3D view, i.e. where the planning modules stop, slow down, shift or turn, as a strip of the road ahead and a list.</description>
   <maintainer email="naoto.hiramatsu@tier4.jp">Naoto Hiramatsu</maintainer>
   <license>Apache License 2.0</license>
 
   <buildtool_depend>ament_cmake_auto</buildtool_depend>
   <buildtool_depend>autoware_cmake</buildtool_depend>
 
-  <depend>autoware_adapi_v1_msgs</depend>
+  <depend>autoware_internal_planning_msgs</depend>
   <depend>pluginlib</depend>
   <depend>rclcpp</depend>
   <depend>rviz_2d_overlay_msgs</depend>
