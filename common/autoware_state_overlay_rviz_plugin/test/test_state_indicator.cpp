@@ -45,7 +45,7 @@ TEST(StateIndicator, LightsOperationMode)
   const auto autonomous = operationModeIndicator(OperationModeState::AUTONOMOUS, false, true);
   EXPECT_EQ(litOption(options, autonomous), "AUTO");
   EXPECT_EQ(autonomous.color, colors::good);
-  EXPECT_TRUE(autonomous.note.isEmpty());
+  EXPECT_TRUE(autonomous.remark.isEmpty());
 
   EXPECT_EQ(
     litOption(options, operationModeIndicator(OperationModeState::STOP, false, true)), "STOP");
@@ -63,8 +63,10 @@ TEST(StateIndicator, MarksTransitionAndMissingControl)
 
   // Without control of the vehicle the mode is not in effect, which matters more than a transition.
   const auto without_control = operationModeIndicator(OperationModeState::AUTONOMOUS, true, false);
+  EXPECT_EQ(litOption(options, without_control), "AUTO");
   EXPECT_EQ(without_control.color, colors::warning);
-  EXPECT_EQ(without_control.note, "NO CTRL");
+  // The color tells it. There is nothing to report beside the state.
+  EXPECT_TRUE(without_control.remark.isEmpty());
 }
 
 TEST(StateIndicator, LightsControlModeOfVehicle)
@@ -73,12 +75,20 @@ TEST(StateIndicator, LightsControlModeOfVehicle)
   const auto & options = controlModeOptions();
   EXPECT_EQ(litOption(options, controlModeIndicator(ControlModeReport::AUTONOMOUS)), "AUTO");
   EXPECT_EQ(litOption(options, controlModeIndicator(ControlModeReport::MANUAL)), "MANUAL");
-  EXPECT_EQ(controlModeIndicator(ControlModeReport::DISENGAGED).color, colors::warning);
-  // Autonomous in one direction only: AUTO in yellow, with a note.
+  // Autonomous in one direction only is an option of its own, in yellow.
   const auto steer_only = controlModeIndicator(ControlModeReport::AUTONOMOUS_STEER_ONLY);
-  EXPECT_EQ(litOption(options, steer_only), "AUTO");
+  EXPECT_EQ(litOption(options, steer_only), "STEER");
   EXPECT_EQ(steer_only.color, colors::pending);
-  EXPECT_EQ(steer_only.note, "STEER");
+  const auto velocity_only = controlModeIndicator(ControlModeReport::AUTONOMOUS_VELOCITY_ONLY);
+  EXPECT_EQ(litOption(options, velocity_only), "VEL");
+  EXPECT_EQ(velocity_only.color, colors::pending);
+  // A vehicle that is not ready is disengaged too, which the color tells apart.
+  const auto disengaged = controlModeIndicator(ControlModeReport::DISENGAGED);
+  const auto not_ready = controlModeIndicator(ControlModeReport::NOT_READY);
+  EXPECT_EQ(litOption(options, disengaged), "DISENG");
+  EXPECT_EQ(disengaged.color, colors::warning);
+  EXPECT_EQ(litOption(options, not_ready), "DISENG");
+  EXPECT_EQ(not_ready.color, colors::error);
   EXPECT_FALSE(controlModeIndicator(ControlModeReport::NO_COMMAND).active);
 }
 
@@ -97,6 +107,10 @@ TEST(StateIndicator, LightsStatesOfAdApi)
   using autoware_adapi_v1_msgs::msg::MotionState;
   using autoware_adapi_v1_msgs::msg::RouteState;
   EXPECT_EQ(litOption(routeStateOptions(), routeStateIndicator(RouteState::SET)), "SET");
+  // A route that is being replaced is still set, in yellow.
+  const auto changing = routeStateIndicator(RouteState::CHANGING);
+  EXPECT_EQ(litOption(routeStateOptions(), changing), "SET");
+  EXPECT_EQ(changing.color, colors::pending);
   EXPECT_EQ(
     litOption(
       localizationStateOptions(),
@@ -105,18 +119,26 @@ TEST(StateIndicator, LightsStatesOfAdApi)
   EXPECT_EQ(motionStateIndicator(MotionState::STARTING).color, colors::pending);
 }
 
-TEST(StateIndicator, NotesBehaviorOfMrm)
+TEST(StateIndicator, LightsStateAndBehaviorOfMrmInRowsOfTheirOwn)
 {
   const auto & options = mrmStateOptions();
-  const auto normal = mrmStateIndicator(MrmState::NORMAL, MrmState::NONE);
+  const auto normal = mrmStateIndicator(MrmState::NORMAL);
   EXPECT_EQ(litOption(options, normal), "NORMAL");
   EXPECT_EQ(normal.color, colors::good);
-  EXPECT_TRUE(normal.note.isEmpty());
 
-  const auto operating = mrmStateIndicator(MrmState::MRM_OPERATING, MrmState::EMERGENCY_STOP);
+  const auto operating = mrmStateIndicator(MrmState::MRM_OPERATING);
   EXPECT_EQ(litOption(options, operating), "OPER");
   EXPECT_EQ(operating.color, colors::error);
-  EXPECT_EQ(operating.note, "E-STOP");
+
+  const auto & behaviors = mrmBehaviorOptions();
+  const auto none = mrmBehaviorIndicator(MrmState::NONE);
+  EXPECT_EQ(litOption(behaviors, none), "NONE");
+  EXPECT_EQ(none.color, colors::good);
+  const auto emergency_stop = mrmBehaviorIndicator(MrmState::EMERGENCY_STOP);
+  EXPECT_EQ(litOption(behaviors, emergency_stop), "E-STOP");
+  EXPECT_EQ(emergency_stop.color, colors::error);
+  EXPECT_EQ(litOption(behaviors, mrmBehaviorIndicator(MrmState::COMFORTABLE_STOP)), "C-STOP");
+  EXPECT_EQ(litOption(behaviors, mrmBehaviorIndicator(MrmState::PULL_OVER)), "PULL");
 }
 
 TEST(StateIndicator, LightsNothingForValueThatIsNotKnown)
@@ -124,10 +146,16 @@ TEST(StateIndicator, LightsNothingForValueThatIsNotKnown)
   // A value that a newer message definition may add.
   const auto indicator = routeStateIndicator(42);
   EXPECT_FALSE(indicator.active);
-  EXPECT_EQ(indicator.note, "? 42");
+  // The value is remarked for the Status property, because the list has no place for it.
+  EXPECT_TRUE(indicator.remark.contains("42"));
+  EXPECT_TRUE(mrmBehaviorIndicator(42).remark.contains("42"));
+  // A behavior that is not set is not a value that is not known.
+  EXPECT_FALSE(mrmBehaviorIndicator(0).active);
+  EXPECT_TRUE(mrmBehaviorIndicator(0).remark.isEmpty());
 
+  // Before the first message there is nothing to remark.
   EXPECT_FALSE(noData().active);
-  EXPECT_TRUE(noData().note.isEmpty());
+  EXPECT_TRUE(noData().remark.isEmpty());
 }
 
 TEST(StateIndicator, IndexesOnlyExistingOptions)
@@ -148,6 +176,7 @@ TEST(StateIndicator, IndexesOnlyExistingOptions)
     check(routeStateOptions(), routeStateIndicator(value));
     check(localizationStateOptions(), localizationStateIndicator(value));
     check(motionStateOptions(), motionStateIndicator(value));
-    check(mrmStateOptions(), mrmStateIndicator(value, MrmState::EMERGENCY_STOP));
+    check(mrmStateOptions(), mrmStateIndicator(value));
+    check(mrmBehaviorOptions(), mrmBehaviorIndicator(value));
   }
 }

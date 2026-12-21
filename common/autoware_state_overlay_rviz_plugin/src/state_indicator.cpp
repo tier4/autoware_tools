@@ -27,10 +27,12 @@ namespace autoware::state_overlay_rviz_plugin
 namespace
 {
 /// @brief A value that is not one of the known ones, e.g. one that a newer message adds: nothing
-/// is lit, and the value is noted.
+/// is lit, and the value is remarked.
 Indicator unknownValue(const int64_t value)
 {
-  return {std::nullopt, state_colors::unknown, QStringLiteral("? %1").arg(value)};
+  return {
+    std::nullopt, state_colors::unknown,
+    QStringLiteral("The value %1 is not known to this display.").arg(value)};
 }
 
 /// @brief The value says that the state is not known: nothing is lit.
@@ -53,7 +55,7 @@ const QStringList & operationModeOptions()
 
 const QStringList & controlModeOptions()
 {
-  static const QStringList options = {"AUTO", "MANUAL", "DISENG"};
+  static const QStringList options = {"AUTO", "STEER", "VEL", "MANUAL", "DISENG"};
   return options;
 }
 
@@ -87,6 +89,12 @@ const QStringList & mrmStateOptions()
   return options;
 }
 
+const QStringList & mrmBehaviorOptions()
+{
+  static const QStringList options = {"NONE", "E-STOP", "C-STOP", "PULL"};
+  return options;
+}
+
 Indicator operationModeIndicator(
   const uint8_t mode, const bool is_in_transition, const bool is_autoware_control_enabled)
 {
@@ -116,7 +124,6 @@ Indicator operationModeIndicator(
   // driver took over, it is not in effect, which matters more than a transition.
   if (!is_autoware_control_enabled) {
     result.color = state_colors::warning;
-    result.note = QStringLiteral("NO CTRL");
   } else if (is_in_transition) {
     // The lit option is the mode that the transition leads to.
     result.color = state_colors::pending;
@@ -131,17 +138,18 @@ Indicator controlModeIndicator(const uint8_t mode)
   switch (mode) {
     case ControlModeReport::AUTONOMOUS:
       return {0, state_colors::good, {}};
-    // Autonomous in one direction only.
+    // Autonomous in one direction only: the steering, or the velocity.
     case ControlModeReport::AUTONOMOUS_STEER_ONLY:
-      return {0, state_colors::pending, QStringLiteral("STEER")};
+      return {1, state_colors::pending, {}};
     case ControlModeReport::AUTONOMOUS_VELOCITY_ONLY:
-      return {0, state_colors::pending, QStringLiteral("VEL")};
+      return {2, state_colors::pending, {}};
     case ControlModeReport::MANUAL:
-      return {1, state_colors::neutral, {}};
+      return {3, state_colors::neutral, {}};
     case ControlModeReport::DISENGAGED:
-      return {2, state_colors::warning, {}};
+      return {4, state_colors::warning, {}};
+    // The vehicle is not ready to be controlled, which is worse than being disengaged.
     case ControlModeReport::NOT_READY:
-      return {2, state_colors::warning, QStringLiteral("NOT READY")};
+      return {4, state_colors::error, {}};
     case ControlModeReport::NO_COMMAND:
       return notKnown();
     default:
@@ -183,7 +191,7 @@ Indicator routeStateIndicator(const uint16_t state)
       return {2, state_colors::info, {}};
     case RouteState::CHANGING:
       // A route is set and is being replaced.
-      return {1, state_colors::pending, QStringLiteral("CHANGING")};
+      return {1, state_colors::pending, {}};
     case RouteState::UNKNOWN:
       return notKnown();
     default:
@@ -228,41 +236,44 @@ Indicator motionStateIndicator(const uint16_t state)
   }
 }
 
-Indicator mrmStateIndicator(const uint16_t state, const uint16_t behavior)
+Indicator mrmStateIndicator(const uint16_t state)
 {
   using autoware_adapi_v1_msgs::msg::MrmState;
-
-  QString behavior_text;
-  switch (behavior) {
-    case MrmState::NONE:
-      break;
-    case MrmState::EMERGENCY_STOP:
-      behavior_text = QStringLiteral("E-STOP");
-      break;
-    case MrmState::COMFORTABLE_STOP:
-      behavior_text = QStringLiteral("C-STOP");
-      break;
-    case MrmState::PULL_OVER:
-      behavior_text = QStringLiteral("PULL OVER");
-      break;
-    default:
-      behavior_text = QStringLiteral("? %1").arg(behavior);
-      break;
-  }
 
   switch (state) {
     case MrmState::NORMAL:
       return {0, state_colors::good, {}};
     case MrmState::MRM_OPERATING:
-      return {1, state_colors::error, behavior_text};
+      return {1, state_colors::error, {}};
     case MrmState::MRM_SUCCEEDED:
-      return {2, state_colors::warning, behavior_text};
+      return {2, state_colors::warning, {}};
     case MrmState::MRM_FAILED:
-      return {3, state_colors::error, behavior_text};
+      return {3, state_colors::error, {}};
     case MrmState::UNKNOWN:
       return notKnown();
     default:
       return unknownValue(state);
+  }
+}
+
+Indicator mrmBehaviorIndicator(const uint16_t behavior)
+{
+  using autoware_adapi_v1_msgs::msg::MrmState;
+
+  switch (behavior) {
+    // The behaviors start at 1. 0 is what a publisher leaves behind if it does not set one.
+    case 0:
+      return notKnown();
+    case MrmState::NONE:
+      return {0, state_colors::good, {}};
+    case MrmState::EMERGENCY_STOP:
+      return {1, state_colors::error, {}};
+    case MrmState::COMFORTABLE_STOP:
+      return {2, state_colors::warning, {}};
+    case MrmState::PULL_OVER:
+      return {3, state_colors::warning, {}};
+    default:
+      return unknownValue(behavior);
   }
 }
 

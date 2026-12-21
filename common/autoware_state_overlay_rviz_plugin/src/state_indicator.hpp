@@ -34,9 +34,10 @@ struct Indicator
   std::optional<int> active;
   /// Color of the lit option, which tells how to read it.
   QColor color;
-  /// Short text that is shown instead of the name of the row, for what the options cannot show,
-  /// e.g. the behavior of an MRM. Usually empty.
-  QString note;
+  /// Why nothing is lit although there is a state, e.g. a value that this display does not know.
+  /// It is for the Status property of the display, and it is not drawn in the list, where the
+  /// name of a row is always that of its state. Usually empty.
+  QString remark;
 };
 
 /// @brief Colors that say how a state is to be read. They stay visible on the dark backdrop.
@@ -69,6 +70,7 @@ const QStringList & routeStateOptions();
 const QStringList & localizationStateOptions();
 const QStringList & motionStateOptions();
 const QStringList & mrmStateOptions();
+const QStringList & mrmBehaviorOptions();
 
 /// @param mode `autoware_adapi_v1_msgs/msg/OperationModeState` mode.
 Indicator operationModeIndicator(
@@ -89,8 +91,11 @@ Indicator localizationStateIndicator(uint16_t state);
 /// @param state `autoware_adapi_v1_msgs/msg/MotionState` state.
 Indicator motionStateIndicator(uint16_t state);
 
-/// @param state, behavior `autoware_adapi_v1_msgs/msg/MrmState` state and behavior.
-Indicator mrmStateIndicator(uint16_t state, uint16_t behavior);
+/// @param state `autoware_adapi_v1_msgs/msg/MrmState` state.
+Indicator mrmStateIndicator(uint16_t state);
+
+/// @param behavior `autoware_adapi_v1_msgs/msg/MrmState` behavior.
+Indicator mrmBehaviorIndicator(uint16_t behavior);
 
 }  // namespace autoware::state_overlay_rviz_plugin
 

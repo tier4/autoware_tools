@@ -44,7 +44,6 @@ const QColor outline(120, 180, 255);
 struct Layout
 {
   QFont label_font;
-  QFont note_font;
   QFont option_font;
   bool show_icons{true};
   bool show_labels{true};
@@ -70,13 +69,10 @@ struct Layout
   : show_icons(style.show_icons), show_labels(style.show_labels)
   {
     label_font.setPixelSize(std::max(style.font_size, 1));
-    note_font = label_font;
-    note_font.setBold(true);
     // The options are a little smaller than the labels, so that they fit into their boxes.
     option_font.setPixelSize(std::max(static_cast<int>(std::lround(style.font_size * 0.9)), 1));
     option_font.setBold(true);
     const QFontMetricsF label_metrics(label_font);
-    const QFontMetricsF option_metrics(option_font);
 
     const double text_height = label_metrics.height();
     padding = std::max(4.0, text_height * 0.45);
@@ -84,10 +80,14 @@ struct Layout
     row_height = std::round(text_height * 1.2);
     row_gap = std::max(1.0, std::round(text_height * 0.15));
     icon_size = std::round(text_height * 1.1);
-    option_padding = std::round(text_height * 0.3);
     option_gap = std::max(2.0, std::round(text_height * 0.15));
-    action_padding = std::round(text_height * 0.5);
     action_gap = std::round(text_height * 0.5);
+    for (const auto & row : rows) {
+      label_width = std::max(label_width, label_metrics.horizontalAdvance(row.label));
+    }
+    option_padding = std::round(text_height * 0.3);
+    action_padding = std::round(text_height * 0.5);
+    const QFontMetricsF option_metrics(option_font);
     for (const auto & row : rows) {
       if (!row.action.isEmpty()) {
         action_width = std::max(
@@ -95,9 +95,14 @@ struct Layout
       }
     }
     for (const auto & row : rows) {
-      label_width = std::max(label_width, label_metrics.horizontalAdvance(row.label));
       options_width =
         std::max(options_width, naturalOptionsWidth(row, option_metrics) + actionRoom(row));
+    }
+
+    // A width that is set is that of the box, as in CSS: it does not change the size of the text.
+    // A wider list stretches the options, and the list is not narrower than its content.
+    if (style.width > 0) {
+      options_width = std::max(options_width, style.width - optionsLeft() - padding);
     }
   }
 
@@ -135,8 +140,10 @@ struct Layout
       return {};
     }
     const double count = static_cast<double>(row_count);
+    // The sum of a width that was set is that width but for the rounding of the additions, which
+    // must not add a pixel.
     return {
-      static_cast<int>(std::ceil(optionsLeft() + options_width + padding)),
+      static_cast<int>(std::ceil(optionsLeft() + options_width + padding - 1e-6)),
       static_cast<int>(std::ceil(2.0 * padding + row_height * count + row_gap * (count - 1.0)))};
   }
 };
@@ -343,6 +350,15 @@ void drawIcon(QPainter & painter, const Icon icon, const QRectF & box, const QCo
       painter.drawEllipse(QPointF(12.0, 14.0), 1.8, 1.8);
       break;
     }
+    case Icon::STOP_SIGN: {
+      QPolygonF octagon;
+      octagon << QPointF(8.0, 3.0) << QPointF(16.0, 3.0) << QPointF(21.0, 8.0)
+              << QPointF(21.0, 16.0) << QPointF(16.0, 21.0) << QPointF(8.0, 21.0)
+              << QPointF(3.0, 16.0) << QPointF(3.0, 8.0);
+      painter.drawPolygon(octagon);
+      painter.drawLine(QPointF(8.0, 12.0), QPointF(16.0, 12.0));
+      break;
+    }
     case Icon::ARROW: {
       // Down from the row above, then to the right.
       QPainterPath path;
@@ -415,9 +431,7 @@ void drawStateList(
     const auto & row = rows[i];
     const double top = layout.rowTop(i);
     // Before the first message nothing is lit, and the icon is gray.
-    const QColor & state_color = row.indicator.active || !row.indicator.note.isEmpty()
-                                   ? row.indicator.color
-                                   : state_colors::unknown;
+    const QColor & state_color = row.indicator.active ? row.indicator.color : state_colors::unknown;
     if (layout.show_icons) {
       const double icon_top = top + (layout.row_height - layout.icon_size) / 2.0;
       drawIcon(
@@ -426,19 +440,10 @@ void drawStateList(
     }
     if (layout.show_labels) {
       const QRectF label_rect(layout.labelLeft(), top, layout.label_width + 1.0, layout.row_height);
-      if (row.indicator.note.isEmpty()) {
-        painter.setFont(layout.label_font);
-        drawShadowedText(
-          painter, label_rect, Qt::AlignLeft | Qt::AlignVCenter, row.label, label_color);
-      } else {
-        // The note takes the place of the label, so that the list keeps its width.
-        painter.setFont(layout.note_font);
-        const QFontMetricsF note_metrics(layout.note_font);
-        drawShadowedText(
-          painter, label_rect, Qt::AlignLeft | Qt::AlignVCenter,
-          note_metrics.elidedText(row.indicator.note, Qt::ElideRight, label_rect.width()),
-          state_color);
-      }
+      // The label is the name of the state whatever the state is. The options tell the state.
+      painter.setFont(layout.label_font);
+      drawShadowedText(
+        painter, label_rect, Qt::AlignLeft | Qt::AlignVCenter, row.label, label_color);
     }
     drawOptions(painter, row, i, top, layout, style);
     drawAction(painter, row, i, top, layout, style);

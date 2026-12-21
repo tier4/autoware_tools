@@ -11,6 +11,7 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 add_definitions(-DQT_NO_KEYWORDS)
 
 ament_auto_add_library(${PROJECT_NAME} SHARED
+  src/css_width.cpp
   src/integer_field_reader.cpp
   src/state_indicator.cpp
   src/state_list_painter.cpp
@@ -32,6 +33,12 @@ if(BUILD_TESTING)
   )
   target_include_directories(test_state_indicator PRIVATE src)
   target_link_libraries(test_state_indicator ${QT_LIBRARIES})
+
+  ament_auto_add_gtest(test_css_width
+    test/test_css_width.cpp
+    src/css_width.cpp
+  )
+  target_include_directories(test_css_width PRIVATE src)
 
   ament_auto_add_gtest(test_integer_field_reader
     test/test_integer_field_reader.cpp

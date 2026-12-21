@@ -101,9 +101,64 @@ TEST_F(StateListPainterTest, KeepsSizeWhileStatesChange)
 
   EXPECT_EQ(measureStateList(rows(3, {3, value_color, {}}), style), size);
   EXPECT_EQ(measureStateList(rows(3, noData()), style), size);
-  // A note that is longer than the label is shortened instead of widening the list.
-  EXPECT_EQ(
-    measureStateList(rows(3, {2, value_color, "A NOTE LONGER THAN THE LABEL"}), style), size);
+  // A remark is for the Status property of the display. It is not drawn, so the label stays the
+  // name of the state.
+  const auto draw = [&size, &style](const std::vector<StateRow> & list) {
+    QImage image(size, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    drawStateList(painter, list, style);
+    painter.end();
+    return image;
+  };
+  const auto with_remark = rows(3, {2, value_color, "A REMARK LONGER THAN THE LABEL"});
+  EXPECT_EQ(measureStateList(with_remark, style), size);
+  EXPECT_EQ(draw(with_remark), draw(rows(3, {2, value_color, {}})));
+}
+
+TEST_F(StateListPainterTest, FollowsWidthThatIsSet)
+{
+  StateListStyle style;
+  const auto list = rows(3);
+  const QSize natural = measureStateList(list, style);
+  // Right end of the last option of the first row.
+  const auto right_end = [&list](const StateListStyle & with) {
+    const QSize size = measureStateList(list, with);
+    int end = -1;
+    for (int x = 0; x < size.width(); ++x) {
+      const auto hit = hitTestStateList(list, with, QPointF(x + 0.5, 8.0));
+      if (hit && hit->option == 3) {
+        end = x;
+      }
+    }
+    return end;
+  };
+
+  // A wider list keeps its height, and its options are stretched to the right end.
+  style.width = natural.width() + 100;
+  EXPECT_EQ(measureStateList(list, style), QSize(natural.width() + 100, natural.height()));
+  EXPECT_GT(right_end(style), natural.width() + 100 - 12);
+
+  // The list is not narrower than its content, and the text keeps its size: what is drawn is
+  // what is drawn without a width.
+  const auto draw = [&list](const StateListStyle & with) {
+    QImage image(measureStateList(list, with), QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    drawStateList(painter, list, with);
+    painter.end();
+    return image;
+  };
+  const QImage fitted = draw(StateListStyle{});
+  for (const int width : {natural.width() - 40, 20, 1}) {
+    style.width = width;
+    EXPECT_EQ(measureStateList(list, style), natural) << width;
+    EXPECT_EQ(draw(style), fitted) << width;
+  }
+
+  // The width that fits the content is the one that is used without a width.
+  style.width = natural.width();
+  EXPECT_EQ(measureStateList(list, style), natural);
 }
 
 TEST_F(StateListPainterTest, StretchesOptionsOfShortRowsToWidestRow)
@@ -365,7 +420,7 @@ TEST_F(StateListPainterTest, DrawsIconsInColorOfValue)
   const QRectF box(0.0, 0.0, 48.0, 48.0);
   for (const Icon icon :
        {Icon::STEERING_WHEEL, Icon::CAR, Icon::LANES, Icon::FLAG, Icon::CROSSHAIR, Icon::GAUGE,
-        Icon::WARNING, Icon::ARROW}) {
+        Icon::WARNING, Icon::STOP_SIGN, Icon::ARROW}) {
     QImage image(48, 48, QImage::Format_ARGB32);
     image.fill(Qt::transparent);
     {

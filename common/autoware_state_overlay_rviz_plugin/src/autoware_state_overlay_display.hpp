@@ -31,6 +31,7 @@
 #include <rviz_common/properties/enum_property.hpp>
 #include <rviz_common/properties/float_property.hpp>
 #include <rviz_common/properties/int_property.hpp>
+#include <rviz_common/properties/string_property.hpp>
 
 #include <autoware_adapi_v1_msgs/msg/response_status.hpp>
 #include <autoware_adapi_v1_msgs/srv/accept_start.hpp>
@@ -85,6 +86,7 @@ private:
     LOCALIZATION,
     MOTION,
     MRM,
+    MRM_BEHAVIOR,
     ROW_COUNT,
     /// Buttons that change the operation mode. They are a row of the list, not one of the states.
     OPERATION_MODE_BUTTONS
@@ -113,12 +115,17 @@ private:
   /// @brief Reports the response to a request in the Status property of the display.
   void reportResponse(
     const QString & request, const autoware_adapi_v1_msgs::msg::ResponseStatus & status);
+  /// @brief Width of the 3D view in the pixels of the overlay, or 0 if it is not known.
+  int viewWidth() const;
+  /// @brief Reports in the Status property of the display how the Width property is applied.
+  void reportWidth(int list_width);
   /// @brief Position of the overlay in the coordinates of the mouse events of the 3D view.
   QRectF overlayRect() const;
   /// @brief Enabled button under `position` of the 3D view, if any.
   std::optional<OptionIndex> clickableOptionAt(const QPointF & position) const;
   void setHovered(const std::optional<OptionIndex> & option);
-  /// @brief Stores the state of a row. It runs on the GUI thread, like every callback in RViz.
+  /// @brief Stores the state of a row, and reports its remark in the Status property of the
+  /// display. It runs on the GUI thread, like every callback in RViz.
   void setState(Row row, const Indicator & state);
 
   rclcpp::Node::SharedPtr node_;
@@ -131,6 +138,10 @@ private:
   std::array<bool, 4> operation_mode_enabled_{true, true, true, true};
   bool needs_repaint_{true};
   QSize overlay_size_;
+  /// Width of the 3D view in the pixels of the overlay, which a width in percent refers to.
+  int view_width_{0};
+  bool is_width_valid_{true};
+  bool is_width_in_percent_{false};
 
   // What is drawn, which the clicks are matched against.
   std::vector<StateRow> rows_;
@@ -154,6 +165,7 @@ private:
   rviz_common::properties::IntProperty * offset_x_property_;
   rviz_common::properties::IntProperty * offset_y_property_;
   rviz_common::properties::IntProperty * font_size_property_;
+  rviz_common::properties::StringProperty * width_property_;
   rviz_common::properties::FloatProperty * background_alpha_property_;
   rviz_common::properties::BoolProperty * show_icons_property_;
   rviz_common::properties::BoolProperty * show_labels_property_;

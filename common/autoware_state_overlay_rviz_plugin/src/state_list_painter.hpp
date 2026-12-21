@@ -40,6 +40,7 @@ enum class Icon {
   CROSSHAIR,
   GAUGE,
   WARNING,
+  STOP_SIGN,
   /// Arrow from the row above, for a row that belongs to it.
   ARROW,
 };
@@ -90,6 +91,10 @@ struct StateListStyle
 {
   /// Size of the text in pixels. The icons and the options follow it.
   int font_size{11};
+  /// Width of the list in pixels, or 0 to fit it to its content. It is the width of the box, as
+  /// in CSS: the size of the text only follows from `font_size`. In a wider list the options are
+  /// stretched, and the list is not narrower than its content.
+  int width{0};
   /// Opacity of the dark backdrop; 0 draws only the rows.
   double background_alpha{0.5};
   bool show_icons{true};
@@ -100,7 +105,7 @@ struct StateListStyle
 };
 
 /// @brief Size in pixels that drawStateList() needs for `rows`, so that the overlay is no larger
-/// than its content.
+/// than its content. It is wider than StateListStyle::width if the content needs that.
 ///
 /// It depends on the labels, the options and the action buttons, not on which options are lit or
 /// which buttons are enabled, so it stays the same while the states change.

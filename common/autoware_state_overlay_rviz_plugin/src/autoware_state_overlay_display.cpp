@@ -14,6 +14,7 @@
 
 #include "autoware_state_overlay_display.hpp"
 
+#include "css_width.hpp"
 #include "state_list_painter.hpp"
 
 #include <QEvent>
@@ -39,6 +40,7 @@
 #include <autoware_vehicle_msgs/msg/control_mode_report.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <memory>
 #include <string>
@@ -75,16 +77,18 @@ struct RowDefinition
 const RowDefinition row_definitions[] = {
   {"Operation", Icon::STEERING_WHEEL, operationModeOptions, nullptr,
    "Operation mode of Autoware, from /api/operation_mode/state. Yellow while changing to the lit "
-   "mode. Orange with NO CTRL while Autoware has no control of the vehicle. The buttons below it "
-   "change the mode."},
+   "mode. Orange while Autoware has no control of the vehicle. The buttons below it change the "
+   "mode."},
   {"Vehicle", Icon::CAR, controlModeOptions, nullptr,
-   "Control mode reported by the vehicle, from /vehicle/status/control_mode. DISENG is "
-   "disengaged."},
+   "Control mode reported by the vehicle, from /vehicle/status/control_mode. STEER and VEL are "
+   "autonomous for the steering or the velocity only. DISENG is disengaged, and red if the "
+   "vehicle is not ready."},
   {"Driving", Icon::LANES, drivingStateOptions, nullptr,
    "Driving state, from /planning/driving_factor: lane following, lane changing, aborting a lane "
    "change, intentional lane crossing."},
   {"Route", Icon::FLAG, routeStateOptions, "CLEAR",
-   "Route state, from /api/routing/state. The CLEAR button clears the route."},
+   "Route state, from /api/routing/state. SET is yellow while the route is being replaced. The "
+   "CLEAR button clears the route."},
   {"Localization", Icon::CROSSHAIR, localizationStateOptions, "INIT",
    "Initialization state of the localization, from /api/localization/initialization_state: "
    "uninitialized, initializing, initialized. The INIT button initializes it with GNSS."},
@@ -93,7 +97,10 @@ const RowDefinition row_definitions[] = {
    "Autoware requires that. The ACCEPT button, which is only shown then, accepts it."},
   {"MRM", Icon::WARNING, mrmStateOptions, nullptr,
    "State of the minimal risk maneuver, from /api/fail_safe/mrm_state: normal, operating, "
-   "succeeded, failed. The behavior, e.g. E-STOP, is shown in place of the name."},
+   "succeeded, failed."},
+  {"MRM Behavior", Icon::STOP_SIGN, mrmBehaviorOptions, nullptr,
+   "Behavior of the minimal risk maneuver, from /api/fail_safe/mrm_state: none, emergency stop, "
+   "comfortable stop, pull over."},
 };
 }  // namespace
 
@@ -104,6 +111,7 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
   using rviz_common::properties::FloatProperty;
   using rviz_common::properties::IntProperty;
   using rviz_common::properties::Property;
+  using rviz_common::properties::StringProperty;
 
   anchor_property_ = new EnumProperty(
     "Anchor", "Top Left", "Corner of the 3D view the list is attached to.", this,
@@ -127,6 +135,14 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
     SLOT(requestRepaint()), this);
   font_size_property_->setMin(6);
   font_size_property_->setMax(64);
+
+  width_property_ = new StringProperty(
+    "Width", "auto",
+    "Width of the list, written as in CSS: auto fits it to its content, a length like 400px sets "
+    "it, and a percentage like 50% is of the width of the 3D view. It is the width of the box "
+    "only: the options are stretched to it, and the size of the text follows from Font Size. The "
+    "list is not narrower than its content.",
+    this, SLOT(requestRepaint()), this);
 
   background_alpha_property_ = new FloatProperty(
     "Background Alpha", 0.5, "Opacity of the dark backdrop. 0 shows only the text.", this,
@@ -304,7 +320,8 @@ void AutowareStateOverlayDisplay::subscribe()
     }));
   subscriptions_.push_back(node_->create_subscription<MrmState>(
     "/api/fail_safe/mrm_state", api_qos, [this](const MrmState::ConstSharedPtr msg) {
-      setState(MRM, mrmStateIndicator(msg->state, msg->behavior));
+      setState(MRM, mrmStateIndicator(msg->state));
+      setState(MRM_BEHAVIOR, mrmBehaviorIndicator(msg->behavior));
     }));
 
   // The driving state comes from a package that this one is not built against, so its message is
@@ -322,10 +339,9 @@ void AutowareStateOverlayDisplay::subscribe()
     deleteStatus("Driving");
   } catch (const std::exception & e) {
     driving_state_reader_.reset();
-    setState(DRIVING_STATE, {std::nullopt, state_colors::unknown, QStringLiteral("N/A")});
-    setStatus(
-      StatusProperty::Warn, "Driving",
-      QString("The driving state is not available: %1").arg(e.what()));
+    setState(
+      DRIVING_STATE, {std::nullopt, state_colors::unknown,
+                      QString("The driving state is not available: %1").arg(e.what())});
   }
 }
 
@@ -347,10 +363,17 @@ void AutowareStateOverlayDisplay::setState(const Row row, const Indicator & stat
   auto & stored = states_[row];
   if (
     stored && stored->active == state.active && stored->color == state.color &&
-    stored->note == state.note) {
+    stored->remark == state.remark) {
     return;
   }
   stored = state;
+  // What the options cannot show, e.g. a value that is not known, is reported here, because the
+  // list only has the names of the states and their options.
+  if (state.remark.isEmpty()) {
+    deleteStatus(row_definitions[row].label);
+  } else {
+    setStatus(StatusProperty::Warn, row_definitions[row].label, state.remark);
+  }
   requestRepaint();
 }
 
@@ -420,6 +443,10 @@ void AutowareStateOverlayDisplay::buildList()
   const auto hovered = style_.hovered;
   style_ = StateListStyle{};
   style_.font_size = font_size_property_->getInt();
+  const auto width = parseCssWidth(width_property_->getStdString());
+  is_width_valid_ = width.has_value();
+  is_width_in_percent_ = width && width->unit == CssWidth::Unit::PERCENT;
+  style_.width = width ? resolveCssWidth(*width, view_width_) : 0;
   style_.background_alpha = background_alpha_property_->getFloat();
   style_.show_icons = show_icons_property_->getBool();
   // A row needs either its icon or its name to be told apart from the others.
@@ -427,15 +454,53 @@ void AutowareStateOverlayDisplay::buildList()
   style_.hovered = hovered;
 }
 
+int AutowareStateOverlayDisplay::viewWidth() const
+{
+  // The overlay is placed in the pixels of the render window.
+  return render_window_ ? static_cast<int>(std::lround(
+                            render_window_->width() * render_window_->devicePixelRatio()))
+                        : 0;
+}
+
+void AutowareStateOverlayDisplay::reportWidth(const int list_width)
+{
+  if (!is_width_valid_) {
+    setStatus(
+      StatusProperty::Error, "Width",
+      QString(
+        "\"%1\" is not a width, so the list is fitted to its content. Use auto, a length "
+        "like 400px or a percentage like 50%.")
+        .arg(width_property_->getString()));
+  } else if (style_.width > 0 && list_width > style_.width) {
+    setStatus(
+      StatusProperty::Warn, "Width",
+      QString(
+        "The content needs %1 px, which is more than the %2 px that are set. Reduce Font "
+        "Size or hide rows to make the list narrower.")
+        .arg(list_width)
+        .arg(style_.width));
+  } else {
+    deleteStatus("Width");
+  }
+}
+
 void AutowareStateOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
 {
+  // A width in percent follows the width of the 3D view.
+  const int view_width = viewWidth();
+  if (view_width != view_width_) {
+    view_width_ = view_width;
+    needs_repaint_ |= is_width_in_percent_;
+  }
   if (!overlay_ || !needs_repaint_) {
     return;
   }
   buildList();
 
-  // The overlay is as large as its content, so it covers as little of the view as possible.
+  // Without a width the overlay is as large as its content, so it covers as little of the view
+  // as possible.
   const QSize size = measureStateList(rows_, style_).expandedTo(QSize(1, 1));
+  reportWidth(size.width());
   if (size != overlay_size_) {
     overlay_size_ = size;
     overlay_->updateTextureSize(size.width(), size.height());
