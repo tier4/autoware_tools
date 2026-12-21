@@ -45,11 +45,14 @@ enum Anchor { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT };
 constexpr char planning_factor_type[] = "autoware_internal_planning_msgs/msg/PlanningFactorArray";
 constexpr std::chrono::seconds maintenance_period{1};
 
-/// Messages that are kept until they are handled. RViz handles the messages between the frames
-/// that it draws, so the messages of a frame that takes long would be dropped from a short
-/// queue, and with them an event that lasts a few messages, e.g. a tap on the brake of 0.1 s.
-/// This holds several seconds of a topic of 100 Hz.
+/// Messages that are kept until they are handled, which is once per frame. The messages of a
+/// frame that takes long would be dropped from a short queue, and with them an event that lasts
+/// a few messages, e.g. a tap on the brake of 0.1 s. This holds several seconds of a topic of
+/// 100 Hz.
 constexpr std::size_t queue_depth = 500;
+/// Time that the messages of a frame may take. They take far less unless the display was held
+/// up, and what is left then is handled with the next frames.
+constexpr std::chrono::milliseconds message_budget{20};
 
 std::optional<double> toSeconds(const builtin_interfaces::msg::Time & stamp)
 {
@@ -181,6 +184,11 @@ EventLogOverlayDisplay::EventLogOverlayDisplay()
 EventLogOverlayDisplay::~EventLogOverlayDisplay()
 {
   unsubscribe();
+  // The executor lets go of the group before the group goes with the display.
+  if (executor_ && callback_group_) {
+    executor_->remove_callback_group(callback_group_);
+  }
+  executor_.reset();
   if (overlay_) {
     overlay_->hide();
   }
@@ -189,6 +197,11 @@ EventLogOverlayDisplay::~EventLogOverlayDisplay()
 void EventLogOverlayDisplay::onInitialize()
 {
   node_ = context_->getRosNodeAbstraction().lock()->get_raw_node();
+  // The group is not added to the executor of RViz with the node.
+  callback_group_ =
+    node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+  executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+  executor_->add_callback_group(callback_group_, node_->get_node_base_interface());
 
   // Overlays are only rendered once the overlay system is attached to the scene manager. Every
   // call attaches it again and all overlays are then drawn once more per frame, which makes
@@ -265,7 +278,6 @@ void EventLogOverlayDisplay::subscribe()
   optimizer_source_.topic =
     optimizer_property_->getBool() ? optimizer_topic_property_->getStdString() : std::string();
 
-  // The callbacks run on the GUI thread, because RViz spins its node from the render loop.
   if (!mrm_topic_property_->getStdString().empty()) {
     mrm_names_client_ =
       node_->create_client<ListMrmDescription>("/api/fail_safe/list_mrm_description");
@@ -293,7 +305,8 @@ void EventLogOverlayDisplay::subscribe()
         if (const auto detail = planner_detector_.update(planner)) {
           addEvent(EventType::PLANNER, stamp, *detail);
         }
-      });
+      },
+      subscriptionOptions());
     setStatus(StatusProperty::Ok, "Planner Switch", "No message received.");
   }
 
@@ -380,7 +393,8 @@ void EventLogOverlayDisplay::connectFlagSource(FlagSource & source, const TopicT
           const std::string & label = target->labels[index];
           addEvent(target->type, sample->stamp, label.empty() ? target->fallback_detail : label);
         }
-      });
+      },
+      subscriptionOptions());
     setStatus(
       StatusProperty::Ok, source.status_name,
       QString("%1 flags of %2").arg(source.labels.size()).arg(type.c_str()));
@@ -426,7 +440,8 @@ void EventLogOverlayDisplay::connectStates(const TopicTypes & topics)
     operation_subscription_, operation_topic_property_->getStdString(), "Operation Mode",
     [this](const std::string & topic, const rclcpp::QoS & qos) {
       return node_->create_subscription<OperationModeState>(
-        topic, qos, [this](const OperationModeState::ConstSharedPtr message) {
+        topic, qos,
+        [this](const OperationModeState::ConstSharedPtr message) {
           const auto stamp = toSeconds(message->stamp);
           noteStamp(stamp);
           setStatus(StatusProperty::Ok, "Operation Mode", "Receiving.");
@@ -435,20 +450,23 @@ void EventLogOverlayDisplay::connectStates(const TopicTypes & topics)
           if (!operation_detector_.update({is_autonomous}).empty()) {
             addEvent(EventType::OPERATION, stamp, "AUTO");
           }
-        });
+        },
+        subscriptionOptions());
     });
   connect(
     mrm_subscription_, mrm_topic_property_->getStdString(), "MRM",
     [this](const std::string & topic, const rclcpp::QoS & qos) {
       return node_->create_subscription<MrmState>(
-        topic, qos, [this](const MrmState::ConstSharedPtr message) {
+        topic, qos,
+        [this](const MrmState::ConstSharedPtr message) {
           const auto stamp = toSeconds(message->stamp);
           noteStamp(stamp);
           setStatus(StatusProperty::Ok, "MRM", "Receiving.");
           if (const auto change = mrm_detector_.update(message->state, message->behavior)) {
             addEvent(EventType::MRM, stamp, mrmDetail(*change, mrm_names_));
           }
-        });
+        },
+        subscriptionOptions());
     });
 }
 
@@ -479,7 +497,8 @@ void EventLogOverlayDisplay::connectModifiers(const TopicTypes & topics)
           const std::string behavior = planningBehaviorLabel(message->factors.front().behavior);
           addEvent(EventType::MODIFIER, stamp, behavior.empty() ? name : name + ": " + behavior);
         }
-      });
+      },
+      subscriptionOptions());
   }
   setStatus(StatusProperty::Ok, "Modifier", QString("%1 modifiers").arg(modifier_sources_.size()));
 }
@@ -503,6 +522,26 @@ void EventLogOverlayDisplay::requestMrmNames()
         }
       }
     });
+}
+
+rclcpp::SubscriptionOptions EventLogOverlayDisplay::subscriptionOptions() const
+{
+  rclcpp::SubscriptionOptions options;
+  options.callback_group = callback_group_;
+  return options;
+}
+
+void EventLogOverlayDisplay::handleMessages()
+{
+  if (!executor_) {
+    return;
+  }
+  // The callbacks run here, on the GUI thread, like those that RViz handles.
+  try {
+    executor_->spin_all(message_budget);
+  } catch (const std::exception & e) {
+    setStatus(StatusProperty::Error, "Messages", QString("Cannot handle them: %1").arg(e.what()));
+  }
 }
 
 rclcpp::QoS EventLogOverlayDisplay::qosLike(const std::string & topic) const
@@ -580,6 +619,7 @@ void EventLogOverlayDisplay::updateOverlayGeometry()
 
 void EventLogOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
 {
+  handleMessages();
   if (
     isEnabled() && std::chrono::steady_clock::now() - last_maintenance_time_ > maintenance_period) {
     connectSources();
