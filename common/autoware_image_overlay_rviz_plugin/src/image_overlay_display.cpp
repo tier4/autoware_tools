@@ -18,6 +18,7 @@
 #include "image_conversion.hpp"
 #include "rectifier.hpp"
 
+#include <QCoreApplication>
 #include <QImage>
 #include <QPainter>
 #include <rviz_common/display_context.hpp>
@@ -171,12 +172,16 @@ void ImageOverlayDisplay::onInitialize()
   updateDecoder();
 
   // Overlays are only rendered once the overlay system is attached to the scene manager. Every
-  // call attaches it again and all overlays are then drawn once more per frame, so the instances
-  // of this display share a single call.
-  static bool is_overlay_system_prepared = false;
-  if (!is_overlay_system_prepared) {
+  // call attaches it again and all overlays are then drawn once more per frame, which makes
+  // translucent areas more opaque. So the call is made once, and that it was made is kept by the
+  // application, where the overlay displays of the other packages find it, too.
+  constexpr char is_prepared_property[] = "autoware_overlay_system_prepared";
+  auto * application = QCoreApplication::instance();
+  if (!application || !application->property(is_prepared_property).toBool()) {
     rviz_rendering::RenderSystem::get()->prepareOverlays(scene_manager_);
-    is_overlay_system_prepared = true;
+    if (application) {
+      application->setProperty(is_prepared_property, true);
+    }
   }
 
   static int instance_count = 0;
