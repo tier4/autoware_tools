@@ -43,8 +43,8 @@ namespace autoware::event_log_overlay_rviz_plugin
 {
 
 /// @brief Overlays a log of driving events on the RViz 3D view: overrides by the driver, MRMs,
-/// and optionally switches of the planner and the moments at which a trajectory modifier or
-/// optimizer acts.
+/// the beginning of autonomous driving, and optionally switches of the planner and the moments at
+/// which a trajectory modifier or optimizer acts.
 class EventLogOverlayDisplay : public rviz_common::Display
 {
   Q_OBJECT
@@ -101,6 +101,9 @@ private:
   void connectSources();
   void connectFlagSource(FlagSource & source, const TopicTypes & topics);
   void connectModifiers(const TopicTypes & topics);
+  /// @brief Subscribes to the states of the AD API once they are advertised, with the QoS of
+  /// their publishers.
+  void connectStates(const TopicTypes & topics);
   void requestMrmNames();
   /// @brief QoS that matches the publishers of a topic, so that their messages are received
   /// whether they are published reliably or not, and the last one if it is kept for late joiners.
@@ -123,6 +126,8 @@ private:
 
   FlagSource override_source_;
   FlagSource optimizer_source_;
+  rclcpp::SubscriptionBase::SharedPtr operation_subscription_;
+  RisingEdgeDetector operation_detector_;
   rclcpp::SubscriptionBase::SharedPtr mrm_subscription_;
   MrmDetector mrm_detector_;
   rclcpp::Client<autoware_adapi_v1_msgs::srv::ListMrmDescription>::SharedPtr mrm_names_client_;
@@ -134,6 +139,7 @@ private:
 
   rviz_common::properties::StringProperty * override_topic_property_;
   rviz_common::properties::StringProperty * mrm_topic_property_;
+  rviz_common::properties::StringProperty * operation_topic_property_;
   rviz_common::properties::BoolProperty * planner_property_;
   rviz_common::properties::StringProperty * planner_topic_property_;
   rviz_common::properties::BoolProperty * modifier_property_;

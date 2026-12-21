@@ -73,8 +73,8 @@ struct Layout
     type_left = time_left + label_metrics.horizontalAdvance("00:00:00.0") + gap;
     double type_width = 0.0;
     for (const auto type :
-         {EventType::OVERRIDE, EventType::MRM, EventType::PLANNER, EventType::MODIFIER,
-          EventType::OPTIMIZER}) {
+         {EventType::OVERRIDE, EventType::MRM, EventType::OPERATION, EventType::PLANNER,
+          EventType::MODIFIER, EventType::OPTIMIZER}) {
       type_width = std::max(type_width, bold_metrics.horizontalAdvance(eventTypeLabel(type)));
     }
     detail_left = type_left + type_width + gap;
@@ -100,6 +100,8 @@ QColor eventColor(const EventType type)
       return {149, 117, 205};
     case EventType::MRM:
       return {239, 83, 80};
+    case EventType::OPERATION:
+      return {102, 187, 106};
     default:
       return {117, 117, 117};
   }

@@ -15,6 +15,7 @@
 #include "event_log.hpp"
 
 #include <autoware_adapi_v1_msgs/msg/mrm_state.hpp>
+#include <autoware_adapi_v1_msgs/msg/operation_mode_state.hpp>
 #include <autoware_internal_planning_msgs/msg/planning_factor.hpp>
 
 #include <algorithm>
@@ -51,6 +52,8 @@ const char * eventTypeLabel(const EventType type)
       return "OR";
     case EventType::MRM:
       return "MRM";
+    case EventType::OPERATION:
+      return "OP";
     case EventType::PLANNER:
       return "PLN";
     case EventType::MODIFIER:
@@ -132,6 +135,13 @@ std::string flagLabel(const std::string & field_path)
     }
   }
   return label;
+}
+
+bool isDrivingAutonomously(
+  const uint8_t mode, const bool is_autoware_control_enabled, const bool is_in_transition)
+{
+  using autoware_adapi_v1_msgs::msg::OperationModeState;
+  return mode == OperationModeState::AUTONOMOUS && is_autoware_control_enabled && !is_in_transition;
 }
 
 std::optional<MrmChange> MrmDetector::update(const uint16_t state, const uint16_t behavior)

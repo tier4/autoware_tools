@@ -15,6 +15,7 @@
 #include "event_log.hpp"
 
 #include <autoware_adapi_v1_msgs/msg/mrm_state.hpp>
+#include <autoware_adapi_v1_msgs/msg/operation_mode_state.hpp>
 #include <autoware_internal_planning_msgs/msg/planning_factor.hpp>
 
 #include <gtest/gtest.h>
@@ -115,9 +116,37 @@ TEST(EventLog, LabelsTypes)
 {
   EXPECT_STREQ(eventTypeLabel(EventType::OVERRIDE), "OR");
   EXPECT_STREQ(eventTypeLabel(EventType::MRM), "MRM");
+  EXPECT_STREQ(eventTypeLabel(EventType::OPERATION), "OP");
   EXPECT_STREQ(eventTypeLabel(EventType::PLANNER), "PLN");
   EXPECT_STREQ(eventTypeLabel(EventType::MODIFIER), "MOD");
   EXPECT_STREQ(eventTypeLabel(EventType::OPTIMIZER), "OPT");
+}
+
+TEST(OperationMode, DrivesAutonomouslyOnceTheChangeIsCompleted)
+{
+  using autoware_adapi_v1_msgs::msg::OperationModeState;
+  EXPECT_TRUE(isDrivingAutonomously(OperationModeState::AUTONOMOUS, true, false));
+  // The mode is autonomous, but the driver has the control, e.g. after an override.
+  EXPECT_FALSE(isDrivingAutonomously(OperationModeState::AUTONOMOUS, false, false));
+  // The change to the mode is not completed yet.
+  EXPECT_FALSE(isDrivingAutonomously(OperationModeState::AUTONOMOUS, true, true));
+  EXPECT_FALSE(isDrivingAutonomously(OperationModeState::STOP, true, false));
+  EXPECT_FALSE(isDrivingAutonomously(OperationModeState::LOCAL, true, false));
+  EXPECT_FALSE(isDrivingAutonomously(OperationModeState::REMOTE, true, false));
+  EXPECT_FALSE(isDrivingAutonomously(OperationModeState::UNKNOWN, true, false));
+
+  // It is an event each time it begins: after an override, and again after the next one.
+  RisingEdgeDetector detector;
+  const auto begins = [&detector](const uint8_t mode, const bool control, const bool transition) {
+    return !detector.update({isDrivingAutonomously(mode, control, transition)}).empty();
+  };
+  EXPECT_FALSE(begins(OperationModeState::AUTONOMOUS, false, false));
+  EXPECT_FALSE(begins(OperationModeState::AUTONOMOUS, true, true));
+  EXPECT_TRUE(begins(OperationModeState::AUTONOMOUS, true, false));
+  EXPECT_FALSE(begins(OperationModeState::AUTONOMOUS, true, false));
+  EXPECT_FALSE(begins(OperationModeState::AUTONOMOUS, false, false));
+  EXPECT_TRUE(begins(OperationModeState::AUTONOMOUS, true, false));
+  EXPECT_FALSE(begins(OperationModeState::STOP, true, false));
 }
 
 TEST(RisingEdgeDetector, ReturnsFlagsThatTurnOn)
