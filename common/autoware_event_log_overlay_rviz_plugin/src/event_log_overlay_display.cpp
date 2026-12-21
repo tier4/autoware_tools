@@ -45,6 +45,12 @@ enum Anchor { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT };
 constexpr char planning_factor_type[] = "autoware_internal_planning_msgs/msg/PlanningFactorArray";
 constexpr std::chrono::seconds maintenance_period{1};
 
+/// Messages that are kept until they are handled. RViz handles the messages between the frames
+/// that it draws, so the messages of a frame that takes long would be dropped from a short
+/// queue, and with them an event that lasts a few messages, e.g. a tap on the brake of 0.1 s.
+/// This holds several seconds of a topic of 100 Hz.
+constexpr std::size_t queue_depth = 500;
+
 std::optional<double> toSeconds(const builtin_interfaces::msg::Time & stamp)
 {
   if (stamp.sec == 0 && stamp.nanosec == 0) {
@@ -269,7 +275,7 @@ void EventLogOverlayDisplay::subscribe()
     setStatus(StatusProperty::Ok, "Planner Switch", "Left out.");
   } else {
     planner_subscription_ = node_->create_subscription<ScoredCandidateTrajectories>(
-      planner_topic_property_->getStdString(), rclcpp::QoS{1},
+      planner_topic_property_->getStdString(), rclcpp::QoS{queue_depth},
       [this](const ScoredCandidateTrajectories::ConstSharedPtr message) {
         // The message has no stamp of its own, so that of its first candidate is taken.
         std::optional<double> stamp;
@@ -465,7 +471,7 @@ void EventLogOverlayDisplay::connectModifiers(const TopicTypes & topics)
     ModifierSource * target = &source;
     const std::string name = modifierLabel(topic);
     source.subscription = node_->create_subscription<PlanningFactorArray>(
-      topic, rclcpp::QoS{1},
+      topic, rclcpp::QoS{queue_depth},
       [this, target, name](const PlanningFactorArray::ConstSharedPtr message) {
         const auto stamp = toSeconds(message->header.stamp);
         noteStamp(stamp);
@@ -501,7 +507,7 @@ void EventLogOverlayDisplay::requestMrmNames()
 
 rclcpp::QoS EventLogOverlayDisplay::qosLike(const std::string & topic) const
 {
-  rclcpp::QoS qos{10};
+  rclcpp::QoS qos{queue_depth};
   const auto publishers = node_->get_publishers_info_by_topic(topic);
   if (publishers.empty()) {
     return qos;
