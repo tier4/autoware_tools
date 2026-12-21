@@ -98,10 +98,11 @@ The options of each row are stretched to the width of the widest row. The button
 ## Behavior
 
 - The states of the AD API are latched, so a display that is added while Autoware runs shows them right away.
+- The states of the AD API are only published when they change. A recording that is split into files has such a state only in the files in which it changed, so its row lights nothing until then. The operation mode and the MRM state are therefore also read from `/system/operation_mode/state` and `/system/fail_safe/mrm_state`, where Autoware publishes them periodically in the same types. The latest message of either topic counts. The states of the route, the localization and the motion have no such topic, so their rows light with their first change.
 - The package does not depend on `lane_event_classifier_msgs`, so that it builds without lane_event_classifier. The message type of the driving state is loaded when the display is enabled. If it is not installed, the Driving row lights nothing, and the Status property of the display says why.
 
 ## ROS interfaces
 
-- **Subscribes** to the topics in [Rows](#rows).
+- **Subscribes** to the topics in [Rows](#rows), and to `/system/operation_mode/state` and `/system/fail_safe/mrm_state`.
 - **Calls** the services in [Clicks](#clicks) on a click.
 - **Does not publish** topics.
