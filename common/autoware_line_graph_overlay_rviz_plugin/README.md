@@ -1,6 +1,13 @@
 # autoware_line_graph_overlay_rviz_plugin
 
-RViz2 **display plugin** that overlays a scrolling line graph of numeric topic fields, such as the ego velocity or a time to collision (TTC), on the 3D view.
+RViz2 **display plugins** that overlay graphs on the 3D view.
+
+| Display                     | Graph                                                                                                               |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `LineGraphOverlay`          | Scrolling line graph of numeric topic fields, such as the ego velocity or a time to collision (TTC).                |
+| `TrajectoryVelocityOverlay` | Velocity along a trajectory, i.e. what the planner plans at this moment. See [below](#trajectory-velocity-overlay). |
+
+The sections up to that one are about the `LineGraphOverlay`.
 
 ## Features
 
@@ -107,7 +114,39 @@ The Status property of the display reports, for each series, whether the topic i
 - Every received message is deserialized in full, even to read a single field. Avoid plotting fields of large, high rate messages such as point clouds.
 - The backdrop can look more opaque than Background Alpha when other overlay displays are loaded. Overlay displays usually register the RViz overlay system once per display, and every overlay is then drawn once more per registration.
 
+## Trajectory velocity overlay
+
+The **`TrajectoryVelocityOverlay`** display plots the velocity of every point of a trajectory against when the vehicle is to be at the point. The line graph shows how a value has changed. This graph shows the plan of this moment instead: whether the planner keeps the velocity, speeds up, or slows down gradually to a stop, and when.
+
+In the Displays panel, select **Add** → **By display type** → **`TrajectoryVelocityOverlay`**. It plots `/planning/trajectory` unless another **Topic** is set.
+
+- The horizontal axis is the time ahead, from `now` at the left end. A planner that gives its trajectory as a point every 0.1 s for 8 s yields a line of 80 points up to `+8s`.
+- **X Axis** `Distance` plots the velocity against how far along the trajectory a point is instead. Use it for a trajectory whose points have no `time_from_start`, which is the case for a planner that plans a path and a velocity along it. The Status of the display says so.
+- The graph is repainted when a trajectory arrives. If none arrives for 1 s, the line is removed, so that a planner that stopped is not shown as if it still planned.
+
+| Property                   | Description                                                                                                                                                                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Topic                      | Trajectory to plot, of the type `autoware_planning_msgs/msg/Trajectory`.                                                                                                                                                        |
+| Title                      | Text above the graph. The unit follows it. Empty to take no room for it.                                                                                                                                                        |
+| X Axis                     | `Time`: the `time_from_start` of the points. `Distance`: the length of the trajectory up to the point.                                                                                                                          |
+| Horizon                    | Length of the horizontal axis in seconds or meters. `0` ends the axis where the trajectory ends.                                                                                                                                |
+| Unit                       | `km/h` or `m/s`.                                                                                                                                                                                                                |
+| Color                      | Color of the line.                                                                                                                                                                                                              |
+| Anchor, Offset X, Offset Y | Corner of the 3D view the graph is attached to, and the distance from it.                                                                                                                                                       |
+| Width, Height              | Size of the graph in pixels.                                                                                                                                                                                                    |
+| Fix Y Min, Fix Y Max       | Fixed ends of the velocity axis. By default the axis begins at 0 and its upper end follows the trajectory, so the same velocity is not always at the same height. Fix the upper end to compare the graph from moment to moment. |
+| Background Alpha           | Opacity of the backdrop.                                                                                                                                                                                                        |
+| Line Width, Font Size      | Width of the line and size of the text in pixels.                                                                                                                                                                               |
+| Show Legend                | Shows the velocity of the first point of the trajectory as a number in the top right corner.                                                                                                                                    |
+
+Limitations:
+
+- One trajectory per display. Add the display again to see another trajectory, e.g. the one before a modifier.
+- With `Distance` and without a `Horizon`, the axis is as long as the trajectory, which gets shorter as the vehicle slows down. Set a `Horizon` to keep the scale.
+- The acceleration of the trajectory points and the velocity of the vehicle are not plotted. The `LineGraphOverlay` plots the latter.
+
 ## ROS interfaces
 
-- **Subscribes** (user-configured): the topics set in the series, with any message type.
-- **Does not publish** topics.
+- `LineGraphOverlay` **subscribes** (user-configured) to the topics set in the series, with any message type.
+- `TrajectoryVelocityOverlay` **subscribes** (user-configured) to a topic of the type `autoware_planning_msgs/msg/Trajectory`, `/planning/trajectory` by default.
+- Neither publishes topics.
