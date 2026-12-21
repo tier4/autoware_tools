@@ -14,8 +14,6 @@ ament_auto_add_library(${PROJECT_NAME} SHARED
   src/message_field_reader.cpp
   src/line_graph_painter.cpp
   src/line_graph_overlay_display.cpp
-  src/trajectory_profile.cpp
-  src/trajectory_velocity_overlay_display.cpp
 )
 
 target_link_libraries(${PROJECT_NAME}
@@ -50,13 +48,6 @@ if(BUILD_TESTING)
   )
   target_include_directories(test_line_graph_painter PRIVATE src)
   target_link_libraries(test_line_graph_painter ${QT_LIBRARIES})
-
-  ament_auto_add_gtest(test_trajectory_profile
-    test/test_trajectory_profile.cpp
-    src/trajectory_profile.cpp
-  )
-  target_include_directories(test_trajectory_profile PRIVATE src)
-  target_link_libraries(test_trajectory_profile ${QT_LIBRARIES})
 endif()
 
 ament_auto_package(
