@@ -36,7 +36,7 @@ namespace
 using rviz_common::properties::StatusProperty;
 
 enum Anchor { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT };
-enum Unit { KILOMETERS_PER_HOUR, METERS_PER_SECOND };
+enum Unit { METERS_PER_SECOND, KILOMETERS_PER_HOUR };
 
 /// A trajectory is published with every planning cycle, so one that is older than this is no
 /// longer what the planner plans.
@@ -78,10 +78,11 @@ TrajectoryVelocityOverlayDisplay::TrajectoryVelocityOverlayDisplay()
     this, SLOT(requestRepaint()), this);
   horizon_property_->setMin(0.0);
 
-  unit_property_ =
-    new EnumProperty("Unit", "km/h", "Unit of the velocity.", this, SLOT(requestRepaint()), this);
-  unit_property_->addOption("km/h", KILOMETERS_PER_HOUR);
+  unit_property_ = new EnumProperty(
+    "Unit", "m/s", "Unit of the velocity. The trajectory has it in m/s.", this,
+    SLOT(requestRepaint()), this);
   unit_property_->addOption("m/s", METERS_PER_SECOND);
+  unit_property_->addOption("km/h", KILOMETERS_PER_HOUR);
 
   color_property_ = new ColorProperty(
     "Color", QColor(79, 195, 247), "Color of the line.", this, SLOT(requestRepaint()), this);
@@ -129,7 +130,7 @@ TrajectoryVelocityOverlayDisplay::TrajectoryVelocityOverlayDisplay()
     this, SLOT(requestRepaint()), this);
   fix_y_max_property_->setDisableChildrenIfFalse(true);
   y_max_property_ = new FloatProperty(
-    "Y Max", 60.0, "Upper end of the velocity axis, in the unit of the velocity.",
+    "Y Max", 20.0, "Upper end of the velocity axis, in the unit of the velocity.",
     fix_y_max_property_, SLOT(requestRepaint()), this);
 
   background_alpha_property_ = new FloatProperty(
