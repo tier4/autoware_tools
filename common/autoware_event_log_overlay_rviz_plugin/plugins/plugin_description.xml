@@ -1,0 +1,7 @@
+<library path="autoware_event_log_overlay_rviz_plugin">
+  <class name="autoware_event_log_overlay_rviz_plugin/EventLogOverlay"
+    type="autoware::event_log_overlay_rviz_plugin::EventLogOverlayDisplay"
+    base_class_type="rviz_common::Display">
+    <description>Overlays a log of driving events (override, MRM, planner switch, modifier, optimizer) on the 3D view.</description>
+  </class>
+</library>
