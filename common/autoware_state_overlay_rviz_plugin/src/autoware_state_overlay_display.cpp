@@ -14,6 +14,7 @@
 
 #include "autoware_state_overlay_display.hpp"
 
+#include "css_width.hpp"
 #include "state_list_painter.hpp"
 
 #include <QEvent>
@@ -39,6 +40,7 @@
 #include <autoware_vehicle_msgs/msg/control_mode_report.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <memory>
 #include <string>
@@ -61,34 +63,44 @@ constexpr char driving_factor_topic[] = "/planning/driving_factor";
 constexpr char driving_factor_type[] = "lane_event_classifier_msgs/msg/DrivingFactor";
 constexpr char driving_state_field[] = "driving_state.state";
 
-/// @brief Name, icon, options and description of a row.
+/// @brief Name, icon, options, action button and description of a row.
 struct RowDefinition
 {
   const char * label;
   Icon icon;
   const QStringList & (*options)();
+  /// Text of the action button, or nullptr for a row without one.
+  const char * action;
   const char * description;
 };
 
 const RowDefinition row_definitions[] = {
-  {"Operation", Icon::STEERING_WHEEL, operationModeOptions,
+  {"Operation", Icon::STEERING_WHEEL, operationModeOptions, nullptr,
    "Operation mode of Autoware, from /api/operation_mode/state. Yellow while changing to the lit "
-   "mode. Orange with NO CTRL while Autoware has no control of the vehicle."},
-  {"Vehicle", Icon::CAR, controlModeOptions,
-   "Control mode reported by the vehicle, from /vehicle/status/control_mode. DISENG is "
-   "disengaged."},
-  {"Driving", Icon::LANES, drivingStateOptions,
+   "mode. Orange while Autoware has no control of the vehicle. The buttons below it change the "
+   "mode."},
+  {"Vehicle", Icon::CAR, controlModeOptions, nullptr,
+   "Control mode reported by the vehicle, from /vehicle/status/control_mode. STEER and VEL are "
+   "autonomous for the steering or the velocity only. DISENG is disengaged, and red if the "
+   "vehicle is not ready."},
+  {"Driving", Icon::LANES, drivingStateOptions, nullptr,
    "Driving state, from /planning/driving_factor: lane following, lane changing, aborting a lane "
    "change, intentional lane crossing."},
-  {"Route", Icon::FLAG, routeStateOptions, "Route state, from /api/routing/state."},
-  {"Localization", Icon::CROSSHAIR, localizationStateOptions,
+  {"Route", Icon::FLAG, routeStateOptions, "CLEAR",
+   "Route state, from /api/routing/state. SET is yellow while the route is being replaced. The "
+   "CLEAR button clears the route."},
+  {"Localization", Icon::CROSSHAIR, localizationStateOptions, "INIT",
    "Initialization state of the localization, from /api/localization/initialization_state: "
-   "uninitialized, initializing, initialized."},
-  {"Motion", Icon::GAUGE, motionStateOptions,
-   "Motion state, from /api/motion/state. START waits for the start to be accepted."},
-  {"MRM", Icon::WARNING, mrmStateOptions,
+   "uninitialized, initializing, initialized. The INIT button initializes it with GNSS."},
+  {"Motion", Icon::GAUGE, motionStateOptions, "ACCEPT",
+   "Motion state, from /api/motion/state. START waits for the start to be accepted, where "
+   "Autoware requires that. The ACCEPT button, which is only shown then, accepts it."},
+  {"MRM", Icon::WARNING, mrmStateOptions, nullptr,
    "State of the minimal risk maneuver, from /api/fail_safe/mrm_state: normal, operating, "
-   "succeeded, failed. The behavior, e.g. E-STOP, is shown in place of the name."},
+   "succeeded, failed."},
+  {"MRM Behavior", Icon::STOP_SIGN, mrmBehaviorOptions, nullptr,
+   "Behavior of the minimal risk maneuver, from /api/fail_safe/mrm_state: none, emergency stop, "
+   "comfortable stop, pull over."},
 };
 }  // namespace
 
@@ -99,6 +111,7 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
   using rviz_common::properties::FloatProperty;
   using rviz_common::properties::IntProperty;
   using rviz_common::properties::Property;
+  using rviz_common::properties::StringProperty;
 
   anchor_property_ = new EnumProperty(
     "Anchor", "Top Left", "Corner of the 3D view the list is attached to.", this,
@@ -123,6 +136,14 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
   font_size_property_->setMin(6);
   font_size_property_->setMax(64);
 
+  width_property_ = new StringProperty(
+    "Width", "auto",
+    "Width of the list, written as in CSS: auto fits it to its content, a length like 400px sets "
+    "it, and a percentage like 50% is of the width of the 3D view. It is the width of the box "
+    "only: the options are stretched to it, and the size of the text follows from Font Size. The "
+    "list is not narrower than its content.",
+    this, SLOT(requestRepaint()), this);
+
   background_alpha_property_ = new FloatProperty(
     "Background Alpha", 0.5, "Opacity of the dark backdrop. 0 shows only the text.", this,
     SLOT(requestRepaint()), this);
@@ -134,9 +155,9 @@ AutowareStateOverlayDisplay::AutowareStateOverlayDisplay()
     SLOT(requestRepaint()), this);
   accept_clicks_property_ = new BoolProperty(
     "Accept Clicks", true,
-    "Request a state by a click on its option: STOP, AUTO, LOCAL and REMOTE of the operation mode, "
-    "UNSET of the route to clear it, and START of the motion to accept the start. The clickable "
-    "options have a brighter outline.",
+    "Show the blue buttons: those below the operation mode change it, CLEAR clears the route, "
+    "INIT initializes the localization with GNSS, and ACCEPT accepts the start while a start "
+    "waits for it. Without them the overlay only shows the states.",
     this, SLOT(requestRepaint()), this);
   show_labels_property_ = new BoolProperty(
     "Show Labels", true,
@@ -230,6 +251,7 @@ void AutowareStateOverlayDisplay::reset()
 {
   rviz_common::Display::reset();
   states_.fill(std::nullopt);
+  operation_mode_enabled_.fill(true);
   requestRepaint();
 }
 
@@ -249,6 +271,7 @@ void AutowareStateOverlayDisplay::subscribe()
   using autoware_adapi_v1_msgs::srv::AcceptStart;
   using autoware_adapi_v1_msgs::srv::ChangeOperationMode;
   using autoware_adapi_v1_msgs::srv::ClearRoute;
+  using autoware_adapi_v1_msgs::srv::InitializeLocalization;
   client_stop_ = node_->create_client<ChangeOperationMode>("/api/operation_mode/change_to_stop");
   client_autonomous_ =
     node_->create_client<ChangeOperationMode>("/api/operation_mode/change_to_autonomous");
@@ -256,6 +279,8 @@ void AutowareStateOverlayDisplay::subscribe()
   client_remote_ =
     node_->create_client<ChangeOperationMode>("/api/operation_mode/change_to_remote");
   client_clear_route_ = node_->create_client<ClearRoute>("/api/routing/clear_route");
+  client_initialize_localization_ =
+    node_->create_client<InitializeLocalization>("/api/localization/initialize");
   client_accept_start_ = node_->create_client<AcceptStart>("/api/motion/accept_start");
 
   subscriptions_.push_back(node_->create_subscription<OperationModeState>(
@@ -263,6 +288,17 @@ void AutowareStateOverlayDisplay::subscribe()
       setState(
         OPERATION_MODE,
         operationModeIndicator(msg->mode, msg->is_in_transition, msg->is_autoware_control_enabled));
+      // A mode can be requested if Autoware says that it is available and it is not the current
+      // one, which Autoware rejects as a request without effect.
+      const std::array<bool, 4> enabled = {
+        msg->is_stop_mode_available && msg->mode != OperationModeState::STOP,
+        msg->is_autonomous_mode_available && msg->mode != OperationModeState::AUTONOMOUS,
+        msg->is_local_mode_available && msg->mode != OperationModeState::LOCAL,
+        msg->is_remote_mode_available && msg->mode != OperationModeState::REMOTE};
+      if (enabled != operation_mode_enabled_) {
+        operation_mode_enabled_ = enabled;
+        requestRepaint();
+      }
     }));
   subscriptions_.push_back(node_->create_subscription<ControlModeReport>(
     "/vehicle/status/control_mode", report_qos,
@@ -284,7 +320,8 @@ void AutowareStateOverlayDisplay::subscribe()
     }));
   subscriptions_.push_back(node_->create_subscription<MrmState>(
     "/api/fail_safe/mrm_state", api_qos, [this](const MrmState::ConstSharedPtr msg) {
-      setState(MRM, mrmStateIndicator(msg->state, msg->behavior));
+      setState(MRM, mrmStateIndicator(msg->state));
+      setState(MRM_BEHAVIOR, mrmBehaviorIndicator(msg->behavior));
     }));
 
   // The driving state comes from a package that this one is not built against, so its message is
@@ -302,10 +339,9 @@ void AutowareStateOverlayDisplay::subscribe()
     deleteStatus("Driving");
   } catch (const std::exception & e) {
     driving_state_reader_.reset();
-    setState(DRIVING_STATE, {std::nullopt, state_colors::unknown, QStringLiteral("N/A")});
-    setStatus(
-      StatusProperty::Warn, "Driving",
-      QString("The driving state is not available: %1").arg(e.what()));
+    setState(
+      DRIVING_STATE, {std::nullopt, state_colors::unknown,
+                      QString("The driving state is not available: %1").arg(e.what())});
   }
 }
 
@@ -318,6 +354,7 @@ void AutowareStateOverlayDisplay::unsubscribe()
   client_local_.reset();
   client_remote_.reset();
   client_clear_route_.reset();
+  client_initialize_localization_.reset();
   client_accept_start_.reset();
 }
 
@@ -326,10 +363,17 @@ void AutowareStateOverlayDisplay::setState(const Row row, const Indicator & stat
   auto & stored = states_[row];
   if (
     stored && stored->active == state.active && stored->color == state.color &&
-    stored->note == state.note) {
+    stored->remark == state.remark) {
     return;
   }
   stored = state;
+  // What the options cannot show, e.g. a value that is not known, is reported here, because the
+  // list only has the names of the states and their options.
+  if (state.remark.isEmpty()) {
+    deleteStatus(row_definitions[row].label);
+  } else {
+    setStatus(StatusProperty::Warn, row_definitions[row].label, state.remark);
+  }
   requestRepaint();
 }
 
@@ -375,17 +419,34 @@ void AutowareStateOverlayDisplay::buildList()
       states_[i].value_or(noData())};
     row_kinds_.push_back(row);
     rows_.push_back(state_row);
-    if (accept_clicks) {
-      auto & clickable = rows_.back().clickable;
-      for (int option = 0; option < state_row.options.size(); ++option) {
-        clickable.push_back(commandOf({rows_.size() - 1, option}) != Command::NONE);
-      }
+    if (!accept_clicks) {
+      continue;
+    }
+    if (row_definitions[i].action) {
+      auto & added = rows_.back();
+      added.action = row_definitions[i].action;
+      added.is_action_enabled = isActionEnabled(row, added.indicator);
+      // A start only waits to be accepted where Autoware is set up to require it, so the button
+      // would be dimmed for good elsewhere.
+      added.hides_disabled_action = row == MOTION;
+    }
+    if (row == OPERATION_MODE) {
+      // The buttons have the names of the modes, so each one is below the option of its mode.
+      StateRow buttons{Icon::ARROW, "Change to", operationModeOptions(), noData()};
+      buttons.is_button_row = true;
+      buttons.enabled.assign(operation_mode_enabled_.begin(), operation_mode_enabled_.end());
+      row_kinds_.push_back(OPERATION_MODE_BUTTONS);
+      rows_.push_back(buttons);
     }
   }
 
   const auto hovered = style_.hovered;
   style_ = StateListStyle{};
   style_.font_size = font_size_property_->getInt();
+  const auto width = parseCssWidth(width_property_->getStdString());
+  is_width_valid_ = width.has_value();
+  is_width_in_percent_ = width && width->unit == CssWidth::Unit::PERCENT;
+  style_.width = width ? resolveCssWidth(*width, view_width_) : 0;
   style_.background_alpha = background_alpha_property_->getFloat();
   style_.show_icons = show_icons_property_->getBool();
   // A row needs either its icon or its name to be told apart from the others.
@@ -393,15 +454,53 @@ void AutowareStateOverlayDisplay::buildList()
   style_.hovered = hovered;
 }
 
+int AutowareStateOverlayDisplay::viewWidth() const
+{
+  // The overlay is placed in the pixels of the render window.
+  return render_window_ ? static_cast<int>(std::lround(
+                            render_window_->width() * render_window_->devicePixelRatio()))
+                        : 0;
+}
+
+void AutowareStateOverlayDisplay::reportWidth(const int list_width)
+{
+  if (!is_width_valid_) {
+    setStatus(
+      StatusProperty::Error, "Width",
+      QString(
+        "\"%1\" is not a width, so the list is fitted to its content. Use auto, a length "
+        "like 400px or a percentage like 50%.")
+        .arg(width_property_->getString()));
+  } else if (style_.width > 0 && list_width > style_.width) {
+    setStatus(
+      StatusProperty::Warn, "Width",
+      QString(
+        "The content needs %1 px, which is more than the %2 px that are set. Reduce Font "
+        "Size or hide rows to make the list narrower.")
+        .arg(list_width)
+        .arg(style_.width));
+  } else {
+    deleteStatus("Width");
+  }
+}
+
 void AutowareStateOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
 {
+  // A width in percent follows the width of the 3D view.
+  const int view_width = viewWidth();
+  if (view_width != view_width_) {
+    view_width_ = view_width;
+    needs_repaint_ |= is_width_in_percent_;
+  }
   if (!overlay_ || !needs_repaint_) {
     return;
   }
   buildList();
 
-  // The overlay is as large as its content, so it covers as little of the view as possible.
+  // Without a width the overlay is as large as its content, so it covers as little of the view
+  // as possible.
   const QSize size = measureStateList(rows_, style_).expandedTo(QSize(1, 1));
+  reportWidth(size.width());
   if (size != overlay_size_) {
     overlay_size_ = size;
     overlay_->updateTextureSize(size.width(), size.height());
@@ -420,6 +519,22 @@ void AutowareStateOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   drawStateList(painter, rows_, style_);
 }
 
+bool AutowareStateOverlayDisplay::isActionEnabled(const Row row, const Indicator & state)
+{
+  // The indices are those of the options in state_indicator.cpp. Without a state the button is
+  // enabled unless it needs one, so that it is not held back by a state that does not arrive.
+  switch (row) {
+    case ROUTE:
+      return state.active != 0;  // There is nothing to clear while the route is UNSET.
+    case LOCALIZATION:
+      return state.active != 1;  // INIT..: it is being initialized.
+    case MOTION:
+      return state.active == 1;  // START: only then a start waits to be accepted.
+    default:
+      return false;
+  }
+}
+
 AutowareStateOverlayDisplay::Command AutowareStateOverlayDisplay::commandOf(
   const OptionIndex & option) const
 {
@@ -428,15 +543,18 @@ AutowareStateOverlayDisplay::Command AutowareStateOverlayDisplay::commandOf(
   }
   // The indices are those of the options in state_indicator.cpp.
   switch (row_kinds_[option.row]) {
-    case OPERATION_MODE: {
+    case OPERATION_MODE_BUTTONS: {
       constexpr Command commands[] = {
         Command::STOP, Command::AUTONOMOUS, Command::LOCAL, Command::REMOTE};
       return option.option >= 0 && option.option < 4 ? commands[option.option] : Command::NONE;
     }
+    // The options of the rows of the states only show the state.
     case ROUTE:
-      return option.option == 0 ? Command::CLEAR_ROUTE : Command::NONE;  // UNSET
+      return option.option == action_option ? Command::CLEAR_ROUTE : Command::NONE;
+    case LOCALIZATION:
+      return option.option == action_option ? Command::INITIALIZE_LOCALIZATION : Command::NONE;
     case MOTION:
-      return option.option == 1 ? Command::ACCEPT_START : Command::NONE;  // START
+      return option.option == action_option ? Command::ACCEPT_START : Command::NONE;
     default:
       return Command::NONE;
   }
@@ -447,6 +565,7 @@ void AutowareStateOverlayDisplay::send(const Command command)
   using autoware_adapi_v1_msgs::srv::AcceptStart;
   using autoware_adapi_v1_msgs::srv::ChangeOperationMode;
   using autoware_adapi_v1_msgs::srv::ClearRoute;
+  using autoware_adapi_v1_msgs::srv::InitializeLocalization;
 
   // The responses are handled on the GUI thread, like the messages.
   const auto change_operation_mode =
@@ -484,6 +603,22 @@ void AutowareStateOverlayDisplay::send(const Command command)
       client_clear_route_->async_send_request(
         std::make_shared<ClearRoute::Request>(),
         [this, request](rclcpp::Client<ClearRoute>::SharedFuture future) {
+          reportResponse(request, future.get()->status);
+        });
+      break;
+    }
+    case Command::INITIALIZE_LOCALIZATION: {
+      const QString request = "Initialize the localization with GNSS";
+      if (
+        !client_initialize_localization_ || !client_initialize_localization_->service_is_ready()) {
+        setStatus(StatusProperty::Error, "Request", request + ": the service is not available.");
+        break;
+      }
+      // Without a pose the localization is initialized with GNSS, like the button of the Autoware
+      // State Panel.
+      client_initialize_localization_->async_send_request(
+        std::make_shared<InitializeLocalization::Request>(),
+        [this, request](rclcpp::Client<InitializeLocalization>::SharedFuture future) {
           reportResponse(request, future.get()->status);
         });
       break;
@@ -553,9 +688,12 @@ std::optional<OptionIndex> AutowareStateOverlayDisplay::clickableOptionAt(
   if (!option || commandOf(*option) == Command::NONE || option->row >= rows_.size()) {
     return std::nullopt;
   }
-  const auto & clickable = rows_[option->row].clickable;
+  if (option->option == action_option) {
+    return rows_[option->row].is_action_enabled ? option : std::nullopt;
+  }
+  const auto & enabled = rows_[option->row].enabled;
   const auto index = static_cast<std::size_t>(option->option);
-  if (index >= clickable.size() || !clickable[index]) {
+  if (index >= enabled.size() || !enabled[index]) {
     return std::nullopt;
   }
   return option;

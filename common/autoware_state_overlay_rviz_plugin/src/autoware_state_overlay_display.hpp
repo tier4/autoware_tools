@@ -31,11 +31,13 @@
 #include <rviz_common/properties/enum_property.hpp>
 #include <rviz_common/properties/float_property.hpp>
 #include <rviz_common/properties/int_property.hpp>
+#include <rviz_common/properties/string_property.hpp>
 
 #include <autoware_adapi_v1_msgs/msg/response_status.hpp>
 #include <autoware_adapi_v1_msgs/srv/accept_start.hpp>
 #include <autoware_adapi_v1_msgs/srv/change_operation_mode.hpp>
 #include <autoware_adapi_v1_msgs/srv/clear_route.hpp>
+#include <autoware_adapi_v1_msgs/srv/initialize_localization.hpp>
 
 #include <array>
 #include <cstddef>
@@ -49,8 +51,9 @@ namespace autoware::state_overlay_rviz_plugin
 /// @brief Overlays a compact list of the Autoware states on the RViz 3D view.
 ///
 /// It shows what the Autoware State Panel, the Control Mode Display and the Driving Factor Panel
-/// show in a fraction of their room. Some options can be clicked to request a state, e.g. AUTO of
-/// the operation mode.
+/// show in a fraction of their room. The rows show the states, and buttons do what is done to
+/// them: a row of buttons below the operation mode changes it, and buttons at the end of other
+/// rows e.g. clear the route.
 class AutowareStateOverlayDisplay : public rviz_common::Display
 {
   Q_OBJECT
@@ -61,7 +64,7 @@ public:
 
   void update(float wall_dt, float ros_dt) override;
   void reset() override;
-  /// @brief Takes the clicks on the clickable options of the overlay from the 3D view. Other mouse
+  /// @brief Takes the clicks on the enabled buttons of the overlay from the 3D view. Other mouse
   /// input is left to the 3D view, e.g. to move the camera.
   bool eventFilter(QObject * watched, QEvent * event) override;
 
@@ -83,27 +86,46 @@ private:
     LOCALIZATION,
     MOTION,
     MRM,
-    ROW_COUNT
+    MRM_BEHAVIOR,
+    ROW_COUNT,
+    /// Buttons that change the operation mode. They are a row of the list, not one of the states.
+    OPERATION_MODE_BUTTONS
   };
 
-  /// @brief Request that a click on an option makes.
-  enum class Command { NONE, STOP, AUTONOMOUS, LOCAL, REMOTE, CLEAR_ROUTE, ACCEPT_START };
+  /// @brief Request that a click on a button makes.
+  enum class Command {
+    NONE,
+    STOP,
+    AUTONOMOUS,
+    LOCAL,
+    REMOTE,
+    CLEAR_ROUTE,
+    INITIALIZE_LOCALIZATION,
+    ACCEPT_START
+  };
 
   void subscribe();
   void unsubscribe();
   /// @brief Rows that are shown and the style they are drawn in, from the properties and states.
   void buildList();
   Command commandOf(const OptionIndex & option) const;
+  /// @brief Whether the action button of `row` applies to its state.
+  static bool isActionEnabled(Row row, const Indicator & state);
   void send(Command command);
   /// @brief Reports the response to a request in the Status property of the display.
   void reportResponse(
     const QString & request, const autoware_adapi_v1_msgs::msg::ResponseStatus & status);
+  /// @brief Width of the 3D view in the pixels of the overlay, or 0 if it is not known.
+  int viewWidth() const;
+  /// @brief Reports in the Status property of the display how the Width property is applied.
+  void reportWidth(int list_width);
   /// @brief Position of the overlay in the coordinates of the mouse events of the 3D view.
   QRectF overlayRect() const;
-  /// @brief Clickable option under `position` of the 3D view, if any.
+  /// @brief Enabled button under `position` of the 3D view, if any.
   std::optional<OptionIndex> clickableOptionAt(const QPointF & position) const;
   void setHovered(const std::optional<OptionIndex> & option);
-  /// @brief Stores the state of a row. It runs on the GUI thread, like every callback in RViz.
+  /// @brief Stores the state of a row, and reports its remark in the Status property of the
+  /// display. It runs on the GUI thread, like every callback in RViz.
   void setState(Row row, const Indicator & state);
 
   rclcpp::Node::SharedPtr node_;
@@ -112,8 +134,14 @@ private:
   std::unique_ptr<IntegerFieldReader> driving_state_reader_;
 
   std::array<std::optional<Indicator>, ROW_COUNT> states_;
+  /// Whether the operation mode can be changed to STOP, AUTO, LOCAL and REMOTE.
+  std::array<bool, 4> operation_mode_enabled_{true, true, true, true};
   bool needs_repaint_{true};
   QSize overlay_size_;
+  /// Width of the 3D view in the pixels of the overlay, which a width in percent refers to.
+  int view_width_{0};
+  bool is_width_valid_{true};
+  bool is_width_in_percent_{false};
 
   // What is drawn, which the clicks are matched against.
   std::vector<StateRow> rows_;
@@ -129,12 +157,15 @@ private:
   rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr client_local_;
   rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr client_remote_;
   rclcpp::Client<autoware_adapi_v1_msgs::srv::ClearRoute>::SharedPtr client_clear_route_;
+  rclcpp::Client<autoware_adapi_v1_msgs::srv::InitializeLocalization>::SharedPtr
+    client_initialize_localization_;
   rclcpp::Client<autoware_adapi_v1_msgs::srv::AcceptStart>::SharedPtr client_accept_start_;
 
   rviz_common::properties::EnumProperty * anchor_property_;
   rviz_common::properties::IntProperty * offset_x_property_;
   rviz_common::properties::IntProperty * offset_y_property_;
   rviz_common::properties::IntProperty * font_size_property_;
+  rviz_common::properties::StringProperty * width_property_;
   rviz_common::properties::FloatProperty * background_alpha_property_;
   rviz_common::properties::BoolProperty * show_icons_property_;
   rviz_common::properties::BoolProperty * show_labels_property_;
