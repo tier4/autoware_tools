@@ -31,6 +31,31 @@ Visualization Manager:
       Show Icons: true
       Accept Clicks: true
       Show Labels: true
+    - Class: autoware_planning_factor_overlay_rviz_plugin/PlanningFactorOverlay
+      Name: PlanningFactorOverlay
+      Enabled: true
+      Anchor: Top Left
+      Offset X: 8
+      Offset Y: 250
+      Width: 342
+      Range: 100
+      Rows: 4
+      Font Size: 11
+      Background Alpha: 0.5
+    - Class: autoware_event_log_overlay_rviz_plugin/EventLogOverlay
+      Name: EventLogOverlay
+      Enabled: true
+      Anchor: Bottom Right
+      Offset X: 8
+      Offset Y: 8
+      Width: 400
+      Rows: 6
+      Font Size: 11
+      Background Alpha: 0.5
+      Fade After: 10
+      Planner Switch: true
+      Modifier: true
+      Optimizer: true
     - Class: autoware_image_overlay_rviz_plugin/ImageOverlay
       Name: FrontCamera
       Enabled: true
