@@ -38,6 +38,7 @@ Visualization Manager:
       Offset X: 8
       Offset Y: 250
       Width: 342
+      Max Distance: 100
       Range: 100
       Rows: 4
       Font Size: 11
