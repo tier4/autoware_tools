@@ -2,7 +2,7 @@
 
 RViz2 **display plugin** that overlays a compact list of the Autoware states on the 3D view.
 
-It shows what the Autoware State Panel, the Control Mode Display and the Driving Factor Panel show, in a fraction of their room. Some options can be clicked to request a state, like the buttons of the Autoware State Panel.
+It shows what the Autoware State Panel, the Control Mode Display and the Driving Factor Panel show, in a fraction of their room. Buttons change the operation mode, clear the route, initialize the localization and accept the start, like the buttons of the Autoware State Panel.
 
 ## Usage
 
@@ -45,18 +45,23 @@ What the options cannot show is noted in place of the name of the row, in the co
 
 ## Clicks
 
-A single click on these options requests the state through the AD API:
+Showing a state and doing something to it are kept apart: the options only show the state, and the blue buttons do something.
 
-| Row       | Option                         | Request                                                        |
-| --------- | ------------------------------ | -------------------------------------------------------------- |
-| Operation | `STOP` `AUTO` `LOCAL` `REMOTE` | `/api/operation_mode/change_to_{stop,autonomous,local,remote}` |
-| Route     | `UNSET`                        | `/api/routing/clear_route`                                     |
-| Motion    | `START`                        | `/api/motion/accept_start`                                     |
+| Buttons                                                 | Request                                                        |
+| ------------------------------------------------------- | -------------------------------------------------------------- |
+| `STOP` `AUTO` `LOCAL` `REMOTE` in the row **Change to** | `/api/operation_mode/change_to_{stop,autonomous,local,remote}` |
+| **CLEAR** at the end of the Route row                   | `/api/routing/clear_route`                                     |
+| **INIT** at the end of the Localization row             | `/api/localization/initialize`                                 |
+| **ACCEPT** at the end of the Motion row                 | `/api/motion/accept_start`                                     |
 
-- The clickable options have a brighter outline, and the mouse pointer becomes a hand on them.
-- A click counts when the mouse button is released on the option it was pressed on. A drag that starts on an option does not move the camera. Clicks and drags elsewhere, also on the rest of the overlay, move the camera as usual.
+- The row **Change to** below the Operation row changes the operation mode. Each button is below the option of its mode. A button is dimmed while Autoware reports that its mode is not available, and for the current mode.
+- **CLEAR** clears the route, like **Clear Route** of the Autoware State Panel. It is dimmed while the route is `UNSET`.
+- **INIT** initializes the localization with GNSS, like **Initialize with GNSS** of the Autoware State Panel. It is dimmed while the localization is initializing. An initial pose cannot be given here; use the **2D Pose Estimate** tool for that.
+- **ACCEPT** accepts the start, like **Accept Start** of the Autoware State Panel. It is only shown while the motion is `START`, which waits for it. That only happens where Autoware is set up to require it (`require_accept_start`).
+- A dimmed button cannot be clicked. The mouse pointer becomes a hand on a button that can be clicked.
+- A click counts when the mouse button is released on the button it was pressed on. A drag that starts on a button does not move the camera. Clicks and drags elsewhere, also on the rest of the overlay, move the camera as usual.
 - The lit option follows the state that Autoware reports, not the click. The Status property of the display reports whether the last request was accepted.
-- **Accept Clicks** turns the clicks off, so that the overlay only shows the states.
+- **Accept Clicks** hides the buttons, so that the overlay only shows the states.
 
 **Note**: a click on `AUTO` starts autonomous driving if Autoware accepts it. Turn **Accept Clicks** off where an accidental click must be ruled out.
 
@@ -68,11 +73,11 @@ A single click on these options requests the state through the AD API:
 | Font Size                  | Size of the text in pixels. The icons and the options follow it.                                 |
 | Background Alpha           | Opacity of the backdrop. `0` leaves only the rows.                                               |
 | Show Icons                 | Show an icon in front of each row, in the color of its state.                                    |
-| Accept Clicks              | Request a state by a click on its option. See [Clicks](#clicks).                                 |
+| Accept Clicks              | Show the buttons. See [Clicks](#clicks).                                                         |
 | Show Labels                | Show the name of each row. Without them the icons tell the rows apart, and the list is narrower. |
 | Rows                       | Rows that are listed. A hidden row takes no room.                                                |
 
-The overlay is no larger than its content, so it covers as little of the 3D view as possible. The options of each row are stretched to the width of the widest row.
+The overlay is no larger than its content, so it covers as little of the 3D view as possible. The options of each row are stretched to the width of the widest row. The buttons at the end of a row take their room from the options of that row, and the buttons of the operation mode are a row of their own.
 
 ## Behavior
 
@@ -82,5 +87,5 @@ The overlay is no larger than its content, so it covers as little of the 3D view
 ## ROS interfaces
 
 - **Subscribes** to the topics in [Rows](#rows).
-- **Calls** the services in [Clicks](#clicks) when their options are clicked.
+- **Calls** the services in [Clicks](#clicks) on a click.
 - **Does not publish** topics.

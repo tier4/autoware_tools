@@ -40,20 +40,40 @@ enum class Icon {
   CROSSHAIR,
   GAUGE,
   WARNING,
+  /// Arrow from the row above, for a row that belongs to it.
+  ARROW,
 };
 
 /// @brief One row of the list: the name of a state, its options and which of them is lit.
+///
+/// The options show the state, and they are not clicked. What is done to the state is a button,
+/// which looks unlike the options, so that showing and doing are told apart: either a single
+/// button at the right end of the row, e.g. to clear the route, or a row of buttons of its own
+/// below the row of the state, e.g. to change the operation mode.
 struct StateRow
 {
   Icon icon;
   QString label;
   QStringList options;
   Indicator indicator;
-  /// Whether each option can be clicked, by index. Missing entries are not clickable.
-  std::vector<bool> clickable{};
+  /// The options of the row are buttons instead of states. Nothing is lit in such a row.
+  bool is_button_row{false};
+  /// Whether each button of a button row is enabled, by index. Missing entries are not enabled.
+  /// A button that is not enabled is dimmed, and it is not highlighted.
+  std::vector<bool> enabled{};
+  /// Text of the action button of the row, e.g. "CLEAR". Empty for a row without a button.
+  QString action{};
+  /// Like `enabled`, for the action button.
+  bool is_action_enabled{true};
+  /// The action button is not drawn while it is not enabled, for an action that is rarely needed.
+  /// Its room is kept, so that the list keeps its size.
+  bool hides_disabled_action{false};
 };
 
-/// @brief An option of a row of the list.
+/// @brief Value of OptionIndex::option that stands for the action button of the row.
+constexpr int action_option = -1;
+
+/// @brief An option or a button of a row of the list, or its action button.
 struct OptionIndex
 {
   std::size_t row;
@@ -75,25 +95,27 @@ struct StateListStyle
   bool show_icons{true};
   /// Without the labels the icons tell the rows apart, which makes the list narrower.
   bool show_labels{true};
-  /// Option under the mouse pointer. It is highlighted if it is clickable.
+  /// What is under the mouse pointer. It is highlighted if it is an enabled button.
   std::optional<OptionIndex> hovered{};
 };
 
 /// @brief Size in pixels that drawStateList() needs for `rows`, so that the overlay is no larger
 /// than its content.
 ///
-/// It depends on the labels and the options, not on which options are lit, so it stays the same
-/// while the states change.
+/// It depends on the labels, the options and the action buttons, not on which options are lit or
+/// which buttons are enabled, so it stays the same while the states change.
 QSize measureStateList(const std::vector<StateRow> & rows, const StateListStyle & style);
 
 /// @brief Draws the rows as a list with an icon, the label and the options, of which the active
 /// one is lit, from the top left corner of the painter's device. The options of each row are
-/// stretched to the width of the widest row.
+/// stretched to the width of the widest row, so the buttons of a button row are below the options
+/// of the same name of the row above. The action buttons form a column at the right end.
 void drawStateList(
   QPainter & painter, const std::vector<StateRow> & rows, const StateListStyle & style);
 
-/// @brief Returns the option at `point`, in the coordinates in which drawStateList() draws, or
-/// std::nullopt if there is none.
+/// @brief Returns the option or the action button at `point`, in the coordinates in which
+/// drawStateList() draws, or std::nullopt if there is none. A button is returned whether it is
+/// enabled or not.
 std::optional<OptionIndex> hitTestStateList(
   const std::vector<StateRow> & rows, const StateListStyle & style, const QPointF & point);
 

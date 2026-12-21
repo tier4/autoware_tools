@@ -30,6 +30,15 @@ namespace autoware::state_overlay_rviz_plugin
 
 namespace
 {
+/// @brief Colors of the action buttons. A button is a dark blue pill with white text, while a lit
+/// option is a bright box with dark text, so that a button is not mistaken for a state.
+namespace action_colors
+{
+const QColor fill(30, 110, 200, 200);
+const QColor hovered_fill(50, 140, 240, 240);
+const QColor outline(120, 180, 255);
+}  // namespace action_colors
+
 /// @brief Fonts and the layout that follows from them. It does not depend on which options are lit,
 /// so that the list keeps its size.
 struct Layout
@@ -47,8 +56,15 @@ struct Layout
   double option_padding{0.0};
   double option_gap{0.0};
   double label_width{0.0};
-  /// Width of the options of the widest row, to which every row is stretched.
+  /// Width of the options of the widest row, to which every row is stretched. In a row with an
+  /// action button it holds the button too.
   double options_width{0.0};
+  double action_padding{0.0};
+  /// Distance of the action button from the options, which is larger than that between options.
+  double action_gap{0.0};
+  /// Width of the widest action button. The buttons share it, so that they form a column. 0 if no
+  /// row has a button.
+  double action_width{0.0};
 
   Layout(const std::vector<StateRow> & rows, const StateListStyle & style)
   : show_icons(style.show_icons), show_labels(style.show_labels)
@@ -70,10 +86,25 @@ struct Layout
     icon_size = std::round(text_height * 1.1);
     option_padding = std::round(text_height * 0.3);
     option_gap = std::max(2.0, std::round(text_height * 0.15));
+    action_padding = std::round(text_height * 0.5);
+    action_gap = std::round(text_height * 0.5);
+    for (const auto & row : rows) {
+      if (!row.action.isEmpty()) {
+        action_width = std::max(
+          action_width, option_metrics.horizontalAdvance(row.action) + 2.0 * action_padding);
+      }
+    }
     for (const auto & row : rows) {
       label_width = std::max(label_width, label_metrics.horizontalAdvance(row.label));
-      options_width = std::max(options_width, naturalOptionsWidth(row, option_metrics));
+      options_width =
+        std::max(options_width, naturalOptionsWidth(row, option_metrics) + actionRoom(row));
     }
+  }
+
+  /// @brief Width that the action button of a row takes from its options, with the gap.
+  double actionRoom(const StateRow & row) const
+  {
+    return row.action.isEmpty() ? 0.0 : action_gap + action_width;
   }
 
   double naturalOptionWidth(const QString & option, const QFontMetricsF & metrics) const
@@ -131,7 +162,8 @@ std::vector<QRectF> optionRects(const StateRow & row, const double top, const La
   const QFontMetricsF metrics(layout.option_font);
   // The room that the widest row has in addition is shared equally by the options of this row.
   const double extra =
-    (layout.options_width - layout.naturalOptionsWidth(row, metrics)) / row.options.size();
+    (layout.options_width - layout.actionRoom(row) - layout.naturalOptionsWidth(row, metrics)) /
+    row.options.size();
   double left = layout.optionsLeft();
   for (const auto & option : row.options) {
     const double width = layout.naturalOptionWidth(option, metrics) + extra;
@@ -141,15 +173,68 @@ std::vector<QRectF> optionRects(const StateRow & row, const double top, const La
   return rects;
 }
 
-bool isClickable(const StateRow & row, const int option)
+/// @brief Rectangle of the action button of a row at the right end of the row, or an empty one if
+/// the row has no button.
+QRectF actionRect(const StateRow & row, const double top, const Layout & layout)
 {
-  return option >= 0 && static_cast<std::size_t>(option) < row.clickable.size() &&
-         row.clickable[option];
+  if (row.action.isEmpty()) {
+    return {};
+  }
+  return {
+    layout.optionsLeft() + layout.options_width - layout.action_width, top, layout.action_width,
+    layout.row_height};
 }
 
-/// @brief Draws the options of a row side by side. The lit one is filled with the color of the
-/// state, like a selected radio button, and the others are outlined. A clickable option has a
-/// brighter outline, and it is highlighted while the mouse pointer is on it.
+/// @brief Draws a button as a blue pill, unlike the options, which are boxes in the color of the
+/// state. It is dimmed if it is not enabled, and highlighted while the mouse pointer is on it.
+void drawButton(
+  QPainter & painter, const QRectF & rect, const QString & text, const bool is_enabled,
+  const bool is_hovered, const Layout & layout)
+{
+  const QRectF box = rect.adjusted(0.5, 1.5, -0.5, -1.5);
+  const double radius = box.height() / 2.0;
+  painter.setFont(layout.option_font);
+  if (!is_enabled) {
+    painter.setPen(QPen(QColor(255, 255, 255, 35), 1.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(box, radius, radius);
+    painter.setPen(QColor(255, 255, 255, 60));
+  } else {
+    painter.setPen(is_hovered ? QPen(Qt::white, 1.5) : QPen(action_colors::outline, 1.0));
+    painter.setBrush(is_hovered ? action_colors::hovered_fill : action_colors::fill);
+    painter.drawRoundedRect(box, radius, radius);
+    painter.setPen(Qt::white);
+  }
+  painter.drawText(rect, Qt::AlignCenter, text);
+}
+
+bool isHovered(const StateListStyle & style, const std::size_t row, const int option)
+{
+  return style.hovered && *style.hovered == OptionIndex{row, option};
+}
+
+void drawAction(
+  QPainter & painter, const StateRow & row, const std::size_t row_index, const double top,
+  const Layout & layout, const StateListStyle & style)
+{
+  const QRectF rect = actionRect(row, top, layout);
+  if (rect.isEmpty() || (!row.is_action_enabled && row.hides_disabled_action)) {
+    return;
+  }
+  drawButton(
+    painter, rect, row.action, row.is_action_enabled,
+    row.is_action_enabled && isHovered(style, row_index, action_option), layout);
+}
+
+bool isEnabled(const StateRow & row, const int option)
+{
+  return option >= 0 && static_cast<std::size_t>(option) < row.enabled.size() &&
+         row.enabled[option];
+}
+
+/// @brief Draws the options of a row side by side. In a row of a state the lit one is filled with
+/// the color of the state, like a selected radio button, and the others are outlined. In a button
+/// row they are buttons.
 void drawOptions(
   QPainter & painter, const StateRow & row, const std::size_t row_index, const double top,
   const Layout & layout, const StateListStyle & style)
@@ -158,24 +243,27 @@ void drawOptions(
   const auto rects = optionRects(row, top, layout);
   for (int i = 0; i < static_cast<int>(rects.size()); ++i) {
     const QRectF & rect = rects[i];
+    if (row.is_button_row) {
+      const bool is_enabled = isEnabled(row, i);
+      drawButton(
+        painter, rect, row.options[i], is_enabled, is_enabled && isHovered(style, row_index, i),
+        layout);
+      continue;
+    }
     const QRectF box = rect.adjusted(0.5, 0.5, -0.5, -0.5);
     const double radius = std::min(3.0, rect.height() / 2.0);
-    const bool is_clickable = isClickable(row, i);
-    const bool is_hovered =
-      is_clickable && style.hovered && *style.hovered == OptionIndex{row_index, i};
     if (row.indicator.active && *row.indicator.active == i) {
-      painter.setPen(is_hovered ? QPen(Qt::white, 1.5) : QPen(Qt::NoPen));
+      painter.setPen(Qt::NoPen);
       painter.setBrush(row.indicator.color);
       painter.drawRoundedRect(box, radius, radius);
       // Dark text on the bright fill.
       painter.setPen(QColor(20, 20, 20));
       painter.drawText(rect, Qt::AlignCenter, row.options[i]);
     } else {
-      const int outline_alpha = is_hovered ? 230 : (is_clickable ? 110 : 50);
-      painter.setPen(QPen(QColor(255, 255, 255, outline_alpha), is_hovered ? 1.5 : 1.0));
-      painter.setBrush(QColor(255, 255, 255, is_hovered ? 50 : 12));
+      painter.setPen(QPen(QColor(255, 255, 255, 50), 1.0));
+      painter.setBrush(QColor(255, 255, 255, 12));
       painter.drawRoundedRect(box, radius, radius);
-      painter.setPen(QColor(255, 255, 255, is_hovered ? 230 : (is_clickable ? 140 : 95)));
+      painter.setPen(QColor(255, 255, 255, 95));
       painter.drawText(rect, Qt::AlignCenter, row.options[i]);
     }
   }
@@ -255,6 +343,17 @@ void drawIcon(QPainter & painter, const Icon icon, const QRectF & box, const QCo
       painter.drawEllipse(QPointF(12.0, 14.0), 1.8, 1.8);
       break;
     }
+    case Icon::ARROW: {
+      // Down from the row above, then to the right.
+      QPainterPath path;
+      path.moveTo(7.0, 3.0);
+      path.lineTo(7.0, 13.0);
+      path.lineTo(19.0, 13.0);
+      painter.drawPath(path);
+      painter.drawLine(QPointF(19.0, 13.0), QPointF(15.0, 9.0));
+      painter.drawLine(QPointF(19.0, 13.0), QPointF(15.0, 17.0));
+      break;
+    }
     case Icon::WARNING: {
       QPolygonF triangle;
       triangle << QPointF(12.0, 3.0) << QPointF(22.0, 20.5) << QPointF(2.0, 20.5);
@@ -279,6 +378,9 @@ std::optional<OptionIndex> hitTestStateList(
 {
   const Layout layout(rows, style);
   for (std::size_t row = 0; row < rows.size(); ++row) {
+    if (actionRect(rows[row], layout.rowTop(row), layout).contains(point)) {
+      return OptionIndex{row, action_option};
+    }
     const auto rects = optionRects(rows[row], layout.rowTop(row), layout);
     for (int option = 0; option < static_cast<int>(rects.size()); ++option) {
       if (rects[option].contains(point)) {
@@ -339,6 +441,7 @@ void drawStateList(
       }
     }
     drawOptions(painter, row, i, top, layout, style);
+    drawAction(painter, row, i, top, layout, style);
   }
 
   painter.restore();
