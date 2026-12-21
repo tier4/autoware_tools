@@ -70,6 +70,29 @@ Visualization Manager:
       Rectify:
         Value: true
         Camera Info Topic: ""
+    - Class: autoware_line_graph_overlay_rviz_plugin/TrajectoryVelocityOverlay
+      Name: TrajectoryVelocityOverlay
+      Enabled: true
+      Topic: /planning/trajectory
+      Title: Trajectory velocity
+      X Axis: Time
+      Horizon: 0
+      Unit: km/h
+      Anchor: Bottom Left
+      Offset X: 8
+      Offset Y: 196
+      Width: 480
+      Height: 150
+      Fix Y Min:
+        Value: true
+        Y Min: 0
+      Fix Y Max:
+        Value: false
+        Y Max: 60
+      Background Alpha: 0.4
+      Line Width: 2
+      Font Size: 11
+      Show Legend: true
     - Class: autoware_line_graph_overlay_rviz_plugin/LineGraphOverlay
       Name: Kinematics
       Enabled: true
