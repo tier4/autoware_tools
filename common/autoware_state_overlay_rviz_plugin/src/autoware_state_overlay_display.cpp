@@ -59,6 +59,14 @@ enum Anchor { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT };
 // The states of the AD API are latched, so a display that starts late still receives them.
 const rclcpp::QoS api_qos = rclcpp::QoS{1}.transient_local();
 const rclcpp::QoS report_qos = rclcpp::QoS{1};
+// A state that is published periodically inside of Autoware. This matches its publisher whether
+// it publishes reliably or not, and whether it keeps the state for late joiners or not.
+const rclcpp::QoS periodic_qos = rclcpp::QoS{1}.best_effort();
+
+constexpr char api_operation_mode_topic[] = "/api/operation_mode/state";
+constexpr char system_operation_mode_topic[] = "/system/operation_mode/state";
+constexpr char api_mrm_state_topic[] = "/api/fail_safe/mrm_state";
+constexpr char system_mrm_state_topic[] = "/system/fail_safe/mrm_state";
 
 constexpr char driving_factor_topic[] = "/planning/driving_factor";
 constexpr char driving_factor_type[] = "lane_event_classifier_msgs/msg/DrivingFactor";
@@ -79,7 +87,7 @@ const RowDefinition row_definitions[] = {
   {"Operation", Icon::STEERING_WHEEL, operationModeOptions, nullptr,
    "Operation mode of Autoware, from /api/operation_mode/state. Yellow while changing to the lit "
    "mode. Orange while Autoware has no control of the vehicle. The buttons below it change the "
-   "mode."},
+   "mode. /system/operation_mode/state is read too."},
   {"Vehicle", Icon::CAR, controlModeOptions, nullptr,
    "Control mode reported by the vehicle, from /vehicle/status/control_mode. STEER and VEL are "
    "autonomous for the steering or the velocity only. DISENG is disengaged, and red if the "
@@ -288,23 +296,30 @@ void AutowareStateOverlayDisplay::subscribe()
     node_->create_client<InitializeLocalization>("/api/localization/initialize");
   client_accept_start_ = node_->create_client<AcceptStart>("/api/motion/accept_start");
 
+  // The states of the AD API are only published when they change. A recording that is split
+  // into files has such a state only in the files in which it changed, so the row would light
+  // nothing until then. The operation mode and the MRM state are also published periodically
+  // inside of Autoware, in the same types, so both are read and the latest message counts.
+  const auto on_operation_mode = [this](const OperationModeState::ConstSharedPtr msg) {
+    setState(
+      OPERATION_MODE,
+      operationModeIndicator(msg->mode, msg->is_in_transition, msg->is_autoware_control_enabled));
+    // A mode can be requested if Autoware says that it is available and it is not the current
+    // one, which Autoware rejects as a request without effect.
+    const std::array<bool, 4> enabled = {
+      msg->is_stop_mode_available && msg->mode != OperationModeState::STOP,
+      msg->is_autonomous_mode_available && msg->mode != OperationModeState::AUTONOMOUS,
+      msg->is_local_mode_available && msg->mode != OperationModeState::LOCAL,
+      msg->is_remote_mode_available && msg->mode != OperationModeState::REMOTE};
+    if (enabled != operation_mode_enabled_) {
+      operation_mode_enabled_ = enabled;
+      requestRepaint();
+    }
+  };
   subscriptions_.push_back(node_->create_subscription<OperationModeState>(
-    "/api/operation_mode/state", api_qos, [this](const OperationModeState::ConstSharedPtr msg) {
-      setState(
-        OPERATION_MODE,
-        operationModeIndicator(msg->mode, msg->is_in_transition, msg->is_autoware_control_enabled));
-      // A mode can be requested if Autoware says that it is available and it is not the current
-      // one, which Autoware rejects as a request without effect.
-      const std::array<bool, 4> enabled = {
-        msg->is_stop_mode_available && msg->mode != OperationModeState::STOP,
-        msg->is_autonomous_mode_available && msg->mode != OperationModeState::AUTONOMOUS,
-        msg->is_local_mode_available && msg->mode != OperationModeState::LOCAL,
-        msg->is_remote_mode_available && msg->mode != OperationModeState::REMOTE};
-      if (enabled != operation_mode_enabled_) {
-        operation_mode_enabled_ = enabled;
-        requestRepaint();
-      }
-    }));
+    api_operation_mode_topic, api_qos, on_operation_mode));
+  subscriptions_.push_back(node_->create_subscription<OperationModeState>(
+    system_operation_mode_topic, periodic_qos, on_operation_mode));
   subscriptions_.push_back(node_->create_subscription<ControlModeReport>(
     "/vehicle/status/control_mode", report_qos,
     [this](const ControlModeReport::ConstSharedPtr msg) {
@@ -323,11 +338,14 @@ void AutowareStateOverlayDisplay::subscribe()
     "/api/motion/state", api_qos, [this](const MotionState::ConstSharedPtr msg) {
       setState(MOTION, motionStateIndicator(msg->state));
     }));
-  subscriptions_.push_back(node_->create_subscription<MrmState>(
-    "/api/fail_safe/mrm_state", api_qos, [this](const MrmState::ConstSharedPtr msg) {
-      setState(MRM, mrmStateIndicator(msg->state));
-      setState(MRM_BEHAVIOR, mrmBehaviorIndicator(msg->behavior));
-    }));
+  const auto on_mrm_state = [this](const MrmState::ConstSharedPtr msg) {
+    setState(MRM, mrmStateIndicator(msg->state));
+    setState(MRM_BEHAVIOR, mrmBehaviorIndicator(msg->behavior));
+  };
+  subscriptions_.push_back(
+    node_->create_subscription<MrmState>(api_mrm_state_topic, api_qos, on_mrm_state));
+  subscriptions_.push_back(
+    node_->create_subscription<MrmState>(system_mrm_state_topic, periodic_qos, on_mrm_state));
 
   // The driving state comes from a package that this one is not built against, so its message is
   // read through the type support that is installed at runtime.
