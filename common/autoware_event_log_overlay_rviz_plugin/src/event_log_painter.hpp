@@ -58,8 +58,8 @@ QSize measureEventLog(const EventLogStyle & style);
 void drawEventLog(
   QPainter & painter, const std::vector<Event> & events, const EventLogStyle & style);
 
-/// @brief Color of the badge with the number of an event, by its type: an override and an MRM
-/// stand out, and the others are neutral.
+/// @brief Color of the badge with the number of an event, by its type: an override, an MRM and
+/// the beginning of autonomous driving stand out, and the others are neutral.
 QColor eventColor(EventType type);
 
 /// @brief Time of day of a stamp with tenths of a second, e.g. `14:26:01.7`.

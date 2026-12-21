@@ -36,6 +36,8 @@ enum class EventType {
   OVERRIDE,
   /// A minimal risk maneuver operates, succeeds or fails.
   MRM,
+  /// The vehicle begins to drive autonomously, e.g. again after an override.
+  OPERATION,
   /// The trajectory of another planner is selected.
   PLANNER,
   /// A trajectory modifier acts on the trajectory.
@@ -44,7 +46,7 @@ enum class EventType {
   OPTIMIZER,
 };
 
-/// @brief Short name of a type as the log shows it: OR, MRM, PLN, MOD or OPT.
+/// @brief Short name of a type as the log shows it: OR, MRM, OP, PLN, MOD or OPT.
 const char * eventTypeLabel(EventType type);
 
 struct Event
@@ -95,6 +97,11 @@ private:
 /// something, without what every flag has, e.g. `brake_over_ride_status.data` is `brake`.
 /// @return An empty string if the path says nothing, e.g. `data` of a `std_msgs/msg/Bool`.
 std::string flagLabel(const std::string & field_path);
+
+/// @brief Whether the vehicle drives autonomously: the operation mode is autonomous, Autoware
+/// controls the vehicle, and the change to the mode is completed.
+/// @param mode `autoware_adapi_v1_msgs/msg/OperationModeState` mode.
+bool isDrivingAutonomously(uint8_t mode, bool is_autoware_control_enabled, bool is_in_transition);
 
 /// @brief State of the MRM that is worth an event: it operates, it succeeded or it failed.
 struct MrmChange

@@ -22,6 +22,7 @@
 #include <rviz_rendering/render_system.hpp>
 
 #include <autoware_adapi_v1_msgs/msg/mrm_state.hpp>
+#include <autoware_adapi_v1_msgs/msg/operation_mode_state.hpp>
 #include <autoware_internal_planning_msgs/msg/planning_factor_array.hpp>
 #include <autoware_internal_planning_msgs/msg/scored_candidate_trajectories.hpp>
 
@@ -80,6 +81,13 @@ EventLogOverlayDisplay::EventLogOverlayDisplay()
     "MRM: topic with the autoware_adapi_v1_msgs/msg/MrmState. An MRM that begins to operate, "
     "succeeds or fails is an event, with the number and the name of its behavior. Empty to leave "
     "these events out.",
+    this, SLOT(updateSources()), this);
+
+  operation_topic_property_ = new StringProperty(
+    "Operation Mode Topic", "/api/operation_mode/state",
+    "OP: topic with the autoware_adapi_v1_msgs/msg/OperationModeState. It is an event when the "
+    "vehicle begins to drive autonomously, e.g. again after an override: the mode is autonomous, "
+    "Autoware controls the vehicle and the change is completed. Empty to leave these events out.",
     this, SLOT(updateSources()), this);
 
   planner_property_ = new BoolProperty(
@@ -244,7 +252,6 @@ void EventLogOverlayDisplay::subscribe()
   if (!node_) {
     return;
   }
-  using autoware_adapi_v1_msgs::msg::MrmState;
   using autoware_adapi_v1_msgs::srv::ListMrmDescription;
   using autoware_internal_planning_msgs::msg::ScoredCandidateTrajectories;
 
@@ -253,21 +260,7 @@ void EventLogOverlayDisplay::subscribe()
     optimizer_property_->getBool() ? optimizer_topic_property_->getStdString() : std::string();
 
   // The callbacks run on the GUI thread, because RViz spins its node from the render loop.
-  const std::string mrm_topic = mrm_topic_property_->getStdString();
-  if (mrm_topic.empty()) {
-    setStatus(StatusProperty::Ok, "MRM", "Left out.");
-  } else {
-    // The state of the AD API is latched, so a display that starts late still receives it.
-    mrm_subscription_ = node_->create_subscription<MrmState>(
-      mrm_topic, rclcpp::QoS{1}.transient_local(), [this](const MrmState::ConstSharedPtr message) {
-        const auto stamp = toSeconds(message->stamp);
-        noteStamp(stamp);
-        setStatus(StatusProperty::Ok, "MRM", "Receiving.");
-        if (const auto change = mrm_detector_.update(message->state, message->behavior)) {
-          addEvent(EventType::MRM, stamp, mrmDetail(*change, mrm_names_));
-        }
-      });
-    setStatus(StatusProperty::Warn, "MRM", "No message received.");
+  if (!mrm_topic_property_->getStdString().empty()) {
     mrm_names_client_ =
       node_->create_client<ListMrmDescription>("/api/fail_safe/list_mrm_description");
   }
@@ -313,6 +306,8 @@ void EventLogOverlayDisplay::unsubscribe()
     source->detector.reset();
     source->has_failed = false;
   }
+  operation_subscription_.reset();
+  operation_detector_.reset();
   mrm_subscription_.reset();
   mrm_detector_.reset();
   mrm_names_client_.reset();
@@ -331,6 +326,7 @@ void EventLogOverlayDisplay::connectSources()
   const TopicTypes topics = node_->get_topic_names_and_types();
   connectFlagSource(override_source_, topics);
   connectFlagSource(optimizer_source_, topics);
+  connectStates(topics);
   if (modifier_property_->getBool()) {
     connectModifiers(topics);
   }
@@ -390,6 +386,64 @@ void EventLogOverlayDisplay::connectFlagSource(FlagSource & source, const TopicT
       StatusProperty::Error, source.status_name,
       QString("Cannot read the topic: %1").arg(e.what()));
   }
+}
+
+void EventLogOverlayDisplay::connectStates(const TopicTypes & topics)
+{
+  using autoware_adapi_v1_msgs::msg::MrmState;
+  using autoware_adapi_v1_msgs::msg::OperationModeState;
+
+  // A state of the AD API is kept for late joiners, and the same state inside of Autoware is
+  // published periodically. A subscription only matches one of them, so it is made with the QoS
+  // of the publishers, once there are any.
+  const auto connect = [this, &topics](
+                         rclcpp::SubscriptionBase::SharedPtr & subscription,
+                         const std::string & topic, const QString & name, const auto & subscribe) {
+    if (subscription) {
+      return;
+    }
+    if (topic.empty()) {
+      setStatus(StatusProperty::Ok, name, "Left out.");
+    } else if (topics.count(topic) == 0) {
+      setStatus(StatusProperty::Warn, name, "The topic is not advertised.");
+    } else {
+      try {
+        subscription = subscribe(topic, qosLike(topic));
+        setStatus(StatusProperty::Warn, name, "No message received.");
+      } catch (const std::exception & e) {
+        setStatus(StatusProperty::Error, name, QString("Cannot subscribe: %1").arg(e.what()));
+      }
+    }
+  };
+
+  connect(
+    operation_subscription_, operation_topic_property_->getStdString(), "Operation Mode",
+    [this](const std::string & topic, const rclcpp::QoS & qos) {
+      return node_->create_subscription<OperationModeState>(
+        topic, qos, [this](const OperationModeState::ConstSharedPtr message) {
+          const auto stamp = toSeconds(message->stamp);
+          noteStamp(stamp);
+          setStatus(StatusProperty::Ok, "Operation Mode", "Receiving.");
+          const bool is_autonomous = isDrivingAutonomously(
+            message->mode, message->is_autoware_control_enabled, message->is_in_transition);
+          if (!operation_detector_.update({is_autonomous}).empty()) {
+            addEvent(EventType::OPERATION, stamp, "AUTO");
+          }
+        });
+    });
+  connect(
+    mrm_subscription_, mrm_topic_property_->getStdString(), "MRM",
+    [this](const std::string & topic, const rclcpp::QoS & qos) {
+      return node_->create_subscription<MrmState>(
+        topic, qos, [this](const MrmState::ConstSharedPtr message) {
+          const auto stamp = toSeconds(message->stamp);
+          noteStamp(stamp);
+          setStatus(StatusProperty::Ok, "MRM", "Receiving.");
+          if (const auto change = mrm_detector_.update(message->state, message->behavior)) {
+            addEvent(EventType::MRM, stamp, mrmDetail(*change, mrm_names_));
+          }
+        });
+    });
 }
 
 void EventLogOverlayDisplay::connectModifiers(const TopicTypes & topics)

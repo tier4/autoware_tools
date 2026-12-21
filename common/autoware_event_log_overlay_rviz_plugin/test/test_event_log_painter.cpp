@@ -146,8 +146,15 @@ TEST_F(EventLogPainterTest, ColorsBadgeByType)
   const EventLogStyle style = styleAt(100.0);
   const QColor override_color = eventColor(EventType::OVERRIDE);
   const QColor mrm_color = eventColor(EventType::MRM);
-  // An override and an MRM stand out, and the others share a neutral color.
+  // An override, an MRM and the beginning of autonomous driving stand out, and the others share
+  // a neutral color.
+  const QColor operation_color = eventColor(EventType::OPERATION);
   EXPECT_NE(override_color, mrm_color);
+  EXPECT_NE(operation_color, mrm_color);
+  EXPECT_NE(operation_color, override_color);
+  EXPECT_NE(operation_color, eventColor(EventType::PLANNER));
+  EXPECT_GT(
+    countColor(draw({{3, 100.0, EventType::OPERATION, "AUTO"}}, style), operation_color), 40);
   EXPECT_EQ(eventColor(EventType::PLANNER), eventColor(EventType::MODIFIER));
   EXPECT_EQ(eventColor(EventType::PLANNER), eventColor(EventType::OPTIMIZER));
   EXPECT_NE(eventColor(EventType::PLANNER), mrm_color);
