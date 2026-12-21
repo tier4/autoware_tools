@@ -114,7 +114,19 @@ private:
   /// @brief Current time in the time of the events.
   double now() const;
 
+  /// @brief Options with which the subscriptions of the sources are made, so that their messages
+  /// are handled by handleMessages() instead of by RViz.
+  rclcpp::SubscriptionOptions subscriptionOptions() const;
+  /// @brief Handles the messages of the sources that have arrived since the last frame.
+  void handleMessages();
+
   rclcpp::Node::SharedPtr node_;
+  // RViz handles one message of a subscription per frame, i.e. about 30 per second, so a topic
+  // that is published faster falls behind until its queue drops messages, and with them events
+  // that last a few messages. The sources of the events have a callback group and an executor of
+  // their own instead, which handles every message that has arrived, once per frame.
+  rclcpp::CallbackGroup::SharedPtr callback_group_;
+  rclcpp::executors::SingleThreadedExecutor::SharedPtr executor_;
   rviz_2d_overlay_plugins::OverlayObject::SharedPtr overlay_;
   QSize overlay_size_;
   bool needs_repaint_{true};
