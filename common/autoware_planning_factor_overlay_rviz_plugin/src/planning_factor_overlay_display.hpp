@@ -95,6 +95,7 @@ private:
 
   rviz_common::properties::StringProperty * topic_prefix_property_;
   rviz_common::properties::StringProperty * exclude_property_;
+  rviz_common::properties::FloatProperty * max_distance_property_;
   rviz_common::properties::EnumProperty * anchor_property_;
   rviz_common::properties::IntProperty * offset_x_property_;
   rviz_common::properties::IntProperty * offset_y_property_;
