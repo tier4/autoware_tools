@@ -15,8 +15,11 @@
 #include "planning_factor.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace autoware::planning_factor_overlay_rviz_plugin
@@ -29,60 +32,132 @@ double sortDistance(const Factor & factor)
 {
   return std::isfinite(factor.distance) ? factor.distance : std::numeric_limits<double>::infinity();
 }
+
+/// @brief Whether the distances are listed alike: the list has them to a tenth of a meter.
+bool isSameDistance(const double a, const double b)
+{
+  if (!std::isfinite(a) || !std::isfinite(b)) {
+    return !std::isfinite(a) && !std::isfinite(b);
+  }
+  return std::abs(a - b) < 0.05;
+}
+
+/// @brief Whether the factors are drawn and listed alike.
+bool isSameFactor(const Factor & a, const Factor & b)
+{
+  return a.kind == b.kind && a.direction == b.direction && a.module == b.module &&
+         a.action == b.action && a.detail == b.detail && isSameDistance(a.distance, b.distance) &&
+         isSameDistance(a.end_distance, b.end_distance);
+}
+
+std::string trimmed(const std::string & text)
+{
+  const auto is_space = [](const unsigned char character) { return std::isspace(character) != 0; };
+  const auto begin = std::find_if_not(text.begin(), text.end(), is_space);
+  const auto end = std::find_if_not(text.rbegin(), text.rend(), is_space).base();
+  return begin < end ? std::string(begin, end) : std::string();
+}
 }  // namespace
 
-std::vector<Factor> mergeFactors(
-  const autoware_adapi_v1_msgs::msg::VelocityFactorArray * velocity_factors,
-  const autoware_adapi_v1_msgs::msg::SteeringFactorArray * steering_factors)
+std::vector<Factor> mergeFactors(const std::vector<ModuleFactors> & modules)
 {
-  using autoware_adapi_v1_msgs::msg::SteeringFactor;
-  using autoware_adapi_v1_msgs::msg::VelocityFactor;
+  using autoware_internal_planning_msgs::msg::PlanningFactor;
+  const double not_given = std::numeric_limits<double>::quiet_NaN();
 
   std::vector<Factor> factors;
-  if (velocity_factors) {
-    for (const auto & message : velocity_factors->factors) {
-      Factor factor;
-      factor.kind = Factor::Kind::VELOCITY;
-      factor.behavior = message.behavior;
-      factor.is_active = message.status == VelocityFactor::STOPPED;
-      factor.distance = message.distance;
-      factor.end_distance = message.distance;
-      factor.detail = message.detail;
-      factors.push_back(factor);
+  for (const auto & module : modules) {
+    if (!module.message) {
+      continue;
     }
-  }
-  if (steering_factors) {
-    for (const auto & message : steering_factors->factors) {
+    for (const auto & planning_factor : module.message->factors) {
       Factor factor;
-      factor.kind = Factor::Kind::STEERING;
-      factor.behavior = message.behavior;
-      factor.is_active = message.status == SteeringFactor::TURNING;
-      factor.distance = message.distance[0];
-      factor.end_distance = message.distance[1];
-      switch (message.direction) {
-        case SteeringFactor::LEFT:
-          factor.direction = Factor::Direction::LEFT;
+      switch (planning_factor.behavior) {
+        case PlanningFactor::STOP:
+          factor.kind = Factor::Kind::VELOCITY;
+          factor.action = "stop";
+          factor.is_active = true;
           break;
-        case SteeringFactor::RIGHT:
-          factor.direction = Factor::Direction::RIGHT;
+        case PlanningFactor::SLOW_DOWN:
+          factor.kind = Factor::Kind::VELOCITY;
+          factor.action = "slow down";
           break;
-        case SteeringFactor::STRAIGHT:
-          factor.direction = Factor::Direction::STRAIGHT;
+        case PlanningFactor::SHIFT_LEFT:
+        case PlanningFactor::SHIFT_RIGHT:
+          factor.kind = Factor::Kind::STEERING;
+          factor.action = "shift";
+          factor.direction = planning_factor.behavior == PlanningFactor::SHIFT_LEFT
+                               ? Factor::Direction::LEFT
+                               : Factor::Direction::RIGHT;
+          break;
+        case PlanningFactor::TURN_LEFT:
+        case PlanningFactor::TURN_RIGHT:
+          factor.kind = Factor::Kind::STEERING;
+          factor.action = "turn";
+          factor.direction = planning_factor.behavior == PlanningFactor::TURN_LEFT
+                               ? Factor::Direction::LEFT
+                               : Factor::Direction::RIGHT;
           break;
         default:
-          factor.direction = Factor::Direction::NONE;
-          break;
+          // None, not known, or a behavior that a newer message adds.
+          continue;
       }
-      factor.detail = message.detail;
-      factors.push_back(factor);
+      factor.module = planning_factor.module.empty() ? module.name : planning_factor.module;
+      factor.detail = planning_factor.detail;
+
+      // The control points are where the module acts: one point for a stop or a slow down, and
+      // the beginning and the end of the section for a shift or a turn.
+      const auto & points = planning_factor.control_points;
+      factor.distance = points.empty() ? not_given : points.front().distance;
+      factor.end_distance = points.empty() ? not_given : points.back().distance;
+      if (factor.kind == Factor::Kind::VELOCITY) {
+        factor.end_distance = factor.distance;
+      } else {
+        if (factor.end_distance < factor.distance) {
+          std::swap(factor.distance, factor.end_distance);
+        }
+        // The vehicle is in the section.
+        factor.is_active = factor.distance <= 0.0 && factor.end_distance >= 0.0;
+      }
+      const auto same = std::find_if(factors.begin(), factors.end(), [&factor](const Factor & f) {
+        return isSameFactor(f, factor);
+      });
+      if (same != factors.end()) {
+        ++same->count;
+      } else {
+        factors.push_back(factor);
+      }
     }
   }
 
-  // Factors at the same distance keep the order of the messages, velocity first.
+  // Factors at the same distance keep the order of the messages.
   std::stable_sort(factors.begin(), factors.end(), [](const Factor & a, const Factor & b) {
     return sortDistance(a) < sortDistance(b);
   });
   return factors;
+}
+
+std::string moduleName(const std::string & topic)
+{
+  const auto slash = topic.find_last_of('/');
+  return slash == std::string::npos ? topic : topic.substr(slash + 1);
+}
+
+bool isExcluded(const std::string & topic, const std::string & exclude)
+{
+  std::size_t start = 0;
+  while (start <= exclude.size()) {
+    const auto comma = exclude.find(',', start);
+    const std::string word =
+      trimmed(exclude.substr(start, comma == std::string::npos ? comma : comma - start));
+    if (!word.empty() && topic.find(word) != std::string::npos) {
+      return true;
+    }
+    if (comma == std::string::npos) {
+      break;
+    }
+    start = comma + 1;
+  }
+  return false;
 }
 
 }  // namespace autoware::planning_factor_overlay_rviz_plugin

@@ -17,131 +17,214 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
-#include <limits>
+#include <initializer_list>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace
 {
 using autoware::planning_factor_overlay_rviz_plugin::Factor;
+using autoware::planning_factor_overlay_rviz_plugin::isExcluded;
 using autoware::planning_factor_overlay_rviz_plugin::mergeFactors;
-using autoware_adapi_v1_msgs::msg::SteeringFactor;
-using autoware_adapi_v1_msgs::msg::SteeringFactorArray;
-using autoware_adapi_v1_msgs::msg::VelocityFactor;
-using autoware_adapi_v1_msgs::msg::VelocityFactorArray;
+using autoware::planning_factor_overlay_rviz_plugin::ModuleFactors;
+using autoware::planning_factor_overlay_rviz_plugin::moduleName;
+using autoware_internal_planning_msgs::msg::PlanningFactor;
+using autoware_internal_planning_msgs::msg::PlanningFactorArray;
 
-VelocityFactor velocityFactor(
-  const std::string & behavior, const float distance, const uint16_t status)
+PlanningFactor planningFactor(
+  const std::string & module, const uint16_t behavior, std::initializer_list<float> distances)
 {
-  VelocityFactor factor;
+  PlanningFactor factor;
+  factor.module = module;
   factor.behavior = behavior;
-  factor.distance = distance;
-  factor.status = status;
+  for (const float distance : distances) {
+    autoware_internal_planning_msgs::msg::ControlPoint point;
+    point.distance = distance;
+    factor.control_points.push_back(point);
+  }
   return factor;
 }
 
-SteeringFactor steeringFactor(
-  const std::string & behavior, const float start, const float end, const uint16_t direction,
-  const uint16_t status)
+ModuleFactors message(
+  std::initializer_list<PlanningFactor> factors, const std::string & name = "from_topic")
 {
-  SteeringFactor factor;
-  factor.behavior = behavior;
-  factor.distance = {start, end};
-  factor.direction = direction;
-  factor.status = status;
-  return factor;
+  auto result = std::make_shared<PlanningFactorArray>();
+  result->factors = factors;
+  return {name, result};
 }
 }  // namespace
 
-TEST(PlanningFactor, ConvertsVelocityFactor)
+TEST(PlanningFactor, ConvertsStopAndSlowDown)
 {
-  VelocityFactorArray velocity;
-  velocity.factors.push_back(velocityFactor("traffic-signal", 18.25F, VelocityFactor::APPROACHING));
-  velocity.factors.back().detail = "red";
-  velocity.factors.push_back(velocityFactor("crosswalk", 0.0F, VelocityFactor::STOPPED));
-
-  const auto factors = mergeFactors(&velocity, nullptr);
+  const auto factors = mergeFactors({message(
+    {planningFactor("obstacle_stop", PlanningFactor::STOP, {18.25F}),
+     planningFactor("crosswalk", PlanningFactor::SLOW_DOWN, {5.0F})})});
   ASSERT_EQ(factors.size(), 2U);
   // The nearest first.
-  EXPECT_EQ(factors[0].behavior, "crosswalk");
+  EXPECT_EQ(factors[0].module, "crosswalk");
   EXPECT_EQ(factors[0].kind, Factor::Kind::VELOCITY);
-  EXPECT_TRUE(factors[0].is_active);
-  EXPECT_EQ(factors[1].behavior, "traffic-signal");
-  EXPECT_FALSE(factors[1].is_active);
+  EXPECT_EQ(factors[0].action, "slow down");
+  EXPECT_FALSE(factors[0].is_active);
+  EXPECT_EQ(factors[1].module, "obstacle_stop");
+  EXPECT_EQ(factors[1].action, "stop");
+  // A stop is drawn stronger than a slow down.
+  EXPECT_TRUE(factors[1].is_active);
   EXPECT_FLOAT_EQ(factors[1].distance, 18.25);
   EXPECT_FLOAT_EQ(factors[1].end_distance, 18.25);
   EXPECT_EQ(factors[1].direction, Factor::Direction::NONE);
-  EXPECT_EQ(factors[1].detail, "red");
 }
 
-TEST(PlanningFactor, ConvertsSteeringFactor)
+TEST(PlanningFactor, ConvertsShiftAndTurnToSection)
 {
-  SteeringFactorArray steering;
-  steering.factors.push_back(
-    steeringFactor("lane-change", 75.0F, 90.0F, SteeringFactor::LEFT, SteeringFactor::APPROACHING));
-  steering.factors.push_back(
-    steeringFactor("intersection", -3.0F, 12.0F, SteeringFactor::RIGHT, SteeringFactor::TURNING));
-  steering.factors.push_back(
-    steeringFactor("avoidance", 30.0F, 40.0F, SteeringFactor::STRAIGHT, SteeringFactor::UNKNOWN));
-  steering.factors.push_back(steeringFactor("", 50.0F, 60.0F, 99, SteeringFactor::APPROACHING));
-
-  const auto factors = mergeFactors(nullptr, &steering);
+  auto with_detail = planningFactor("lane_change", PlanningFactor::SHIFT_LEFT, {75.0F, 90.0F});
+  with_detail.detail = "to the left lane";
+  const auto factors = mergeFactors({message(
+    {with_detail, planningFactor("intersection", PlanningFactor::TURN_RIGHT, {-3.0F, 12.0F}),
+     planningFactor("avoidance", PlanningFactor::SHIFT_RIGHT, {40.0F, 30.0F}),
+     planningFactor("turn", PlanningFactor::TURN_LEFT, {50.0F})})});
   ASSERT_EQ(factors.size(), 4U);
-  // The section that the vehicle is in begins behind it, so it is the nearest.
-  EXPECT_EQ(factors[0].behavior, "intersection");
+  // The section that the vehicle is in begins behind it, so it is the nearest, and it is active.
+  EXPECT_EQ(factors[0].module, "intersection");
   EXPECT_EQ(factors[0].kind, Factor::Kind::STEERING);
-  EXPECT_TRUE(factors[0].is_active);
+  EXPECT_EQ(factors[0].action, "turn");
   EXPECT_EQ(factors[0].direction, Factor::Direction::RIGHT);
+  EXPECT_TRUE(factors[0].is_active);
   EXPECT_FLOAT_EQ(factors[0].distance, -3.0);
   EXPECT_FLOAT_EQ(factors[0].end_distance, 12.0);
-  EXPECT_EQ(factors[1].direction, Factor::Direction::STRAIGHT);
+  // The section begins at the nearer of its control points.
+  EXPECT_EQ(factors[1].module, "avoidance");
+  EXPECT_EQ(factors[1].action, "shift");
+  EXPECT_EQ(factors[1].direction, Factor::Direction::RIGHT);
   EXPECT_FALSE(factors[1].is_active);
-  // A direction that is not known is none.
-  EXPECT_EQ(factors[2].direction, Factor::Direction::NONE);
+  EXPECT_FLOAT_EQ(factors[1].distance, 30.0);
+  EXPECT_FLOAT_EQ(factors[1].end_distance, 40.0);
+  // A single control point is a section without a length.
+  EXPECT_EQ(factors[2].module, "turn");
+  EXPECT_EQ(factors[2].direction, Factor::Direction::LEFT);
+  EXPECT_FLOAT_EQ(factors[2].distance, 50.0);
+  EXPECT_FLOAT_EQ(factors[2].end_distance, 50.0);
+  EXPECT_EQ(factors[3].module, "lane_change");
   EXPECT_EQ(factors[3].direction, Factor::Direction::LEFT);
+  EXPECT_EQ(factors[3].detail, "to the left lane");
 }
 
-TEST(PlanningFactor, MergesBothKindsByDistance)
+TEST(PlanningFactor, MergesModulesByDistance)
 {
-  VelocityFactorArray velocity;
-  velocity.factors.push_back(velocityFactor("stop-sign", 42.0F, VelocityFactor::APPROACHING));
-  velocity.factors.push_back(velocityFactor("traffic-signal", 18.0F, VelocityFactor::APPROACHING));
-  SteeringFactorArray steering;
-  steering.factors.push_back(
-    steeringFactor("lane-change", 30.0F, 60.0F, SteeringFactor::LEFT, SteeringFactor::APPROACHING));
-  steering.factors.push_back(steeringFactor(
-    "intersection", 18.0F, 25.0F, SteeringFactor::RIGHT, SteeringFactor::APPROACHING));
+  const auto factors = mergeFactors(
+    {message({planningFactor("a", PlanningFactor::STOP, {42.0F})}), ModuleFactors{},
+     message(
+       {planningFactor("b", PlanningFactor::STOP, {18.0F}),
+        planningFactor("c", PlanningFactor::STOP, {42.0F})}),
+     message({})});
+  ASSERT_EQ(factors.size(), 3U);
+  EXPECT_EQ(factors[0].module, "b");
+  // At the same distance the factors keep the order of the messages.
+  EXPECT_EQ(factors[1].module, "a");
+  EXPECT_EQ(factors[2].module, "c");
+}
 
-  const auto factors = mergeFactors(&velocity, &steering);
-  ASSERT_EQ(factors.size(), 4U);
-  // At the same distance the velocity factor comes first.
-  EXPECT_EQ(factors[0].behavior, "traffic-signal");
-  EXPECT_EQ(factors[1].behavior, "intersection");
-  EXPECT_EQ(factors[2].behavior, "lane-change");
-  EXPECT_EQ(factors[3].behavior, "stop-sign");
+TEST(PlanningFactor, LeavesOutFactorsThatSayNothing)
+{
+  const auto factors = mergeFactors({message(
+    {planningFactor("none", PlanningFactor::NONE, {1.0F}),
+     planningFactor("unknown", PlanningFactor::UNKNOWN, {2.0F}),
+     planningFactor("newer", 99, {3.0F}), planningFactor("stop", PlanningFactor::STOP, {4.0F})})});
+  ASSERT_EQ(factors.size(), 1U);
+  EXPECT_EQ(factors[0].module, "stop");
 }
 
 TEST(PlanningFactor, PutsFactorsWithoutDistanceLast)
 {
-  VelocityFactorArray velocity;
-  velocity.factors.push_back(velocityFactor(
-    "unknown", std::numeric_limits<float>::quiet_NaN(), VelocityFactor::APPROACHING));
-  velocity.factors.push_back(
-    velocityFactor("far", std::numeric_limits<float>::infinity(), VelocityFactor::APPROACHING));
-  velocity.factors.push_back(velocityFactor("near", 5.0F, VelocityFactor::APPROACHING));
-
-  const auto factors = mergeFactors(&velocity, nullptr);
+  const auto factors = mergeFactors({message(
+    {planningFactor("without_point", PlanningFactor::STOP, {}),
+     planningFactor("shift_without_point", PlanningFactor::SHIFT_LEFT, {}),
+     planningFactor("near", PlanningFactor::STOP, {5.0F})})});
   ASSERT_EQ(factors.size(), 3U);
-  EXPECT_EQ(factors[0].behavior, "near");
-  // Those without a distance keep their order.
-  EXPECT_EQ(factors[1].behavior, "unknown");
+  EXPECT_EQ(factors[0].module, "near");
+  // Those without a control point keep their order.
+  EXPECT_EQ(factors[1].module, "without_point");
   EXPECT_TRUE(std::isnan(factors[1].distance));
-  EXPECT_EQ(factors[2].behavior, "far");
+  EXPECT_EQ(factors[2].module, "shift_without_point");
+  EXPECT_FALSE(factors[2].is_active);
+}
+
+TEST(PlanningFactor, CountsFactorsThatAreListedAlike)
+{
+  auto violation = planningFactor("trajectory_validator", PlanningFactor::STOP, {0.0F});
+  violation.detail = "red_light_violation";
+  auto collision = violation;
+  collision.detail = "collision";
+  auto nearly = violation;
+  nearly.control_points.front().distance = 0.04F;
+  auto farther = violation;
+  farther.control_points.front().distance = 0.2F;
+  const auto factors = mergeFactors(
+    {message({violation, collision, nearly, violation, farther}),
+     message({planningFactor("other", PlanningFactor::STOP, {0.0F})})});
+  ASSERT_EQ(factors.size(), 4U);
+  EXPECT_EQ(factors[0].detail, "red_light_violation");
+  EXPECT_EQ(factors[0].count, 3);
+  // Another detail, another module or another distance is another factor.
+  EXPECT_EQ(factors[1].detail, "collision");
+  EXPECT_EQ(factors[1].count, 1);
+  EXPECT_EQ(factors[2].module, "other");
+  EXPECT_EQ(factors[2].count, 1);
+  EXPECT_FLOAT_EQ(factors[3].distance, 0.2);
+  EXPECT_EQ(factors[3].count, 1);
+
+  // So is another behavior, another direction or another end of the section.
+  const auto different = mergeFactors({message(
+    {planningFactor("m", PlanningFactor::STOP, {5.0F}),
+     planningFactor("m", PlanningFactor::SLOW_DOWN, {5.0F}),
+     planningFactor("m", PlanningFactor::SHIFT_LEFT, {5.0F, 9.0F}),
+     planningFactor("m", PlanningFactor::SHIFT_RIGHT, {5.0F, 9.0F}),
+     planningFactor("m", PlanningFactor::SHIFT_RIGHT, {5.0F, 12.0F}),
+     planningFactor("m", PlanningFactor::SHIFT_RIGHT, {5.0F, 12.0F})})});
+  ASSERT_EQ(different.size(), 5U);
+  EXPECT_EQ(different[4].count, 2);
+
+  // Factors without a distance are alike too.
+  const auto without_point = mergeFactors({message(
+    {planningFactor("m", PlanningFactor::STOP, {}), planningFactor("m", PlanningFactor::STOP, {}),
+     planningFactor("m", PlanningFactor::STOP, {1.0F})})});
+  ASSERT_EQ(without_point.size(), 2U);
+  EXPECT_EQ(without_point[1].count, 2);
 }
 
 TEST(PlanningFactor, HasNoFactorsWithoutMessages)
 {
-  EXPECT_TRUE(mergeFactors(nullptr, nullptr).empty());
-  const VelocityFactorArray velocity;
-  const SteeringFactorArray steering;
-  EXPECT_TRUE(mergeFactors(&velocity, &steering).empty());
+  EXPECT_TRUE(mergeFactors({}).empty());
+  EXPECT_TRUE(mergeFactors({ModuleFactors{}, message({})}).empty());
+}
+
+TEST(PlanningFactor, NamesFactorByTopicIfItHasNoModule)
+{
+  const auto factors = mergeFactors({message(
+    {planningFactor("", PlanningFactor::STOP, {1.0F}),
+     planningFactor("named", PlanningFactor::STOP, {2.0F})},
+    "obstacle_stop")});
+  ASSERT_EQ(factors.size(), 2U);
+  EXPECT_EQ(factors[0].module, "obstacle_stop");
+  EXPECT_EQ(factors[1].module, "named");
+}
+
+TEST(PlanningFactor, NamesModuleFromItsTopic)
+{
+  EXPECT_EQ(
+    moduleName("/planning/planning_factors/modifier_obstacle_stop"), "modifier_obstacle_stop");
+  EXPECT_EQ(moduleName("diffusion_planner"), "diffusion_planner");
+  EXPECT_EQ(moduleName("/a/"), "");
+}
+
+TEST(PlanningFactor, ExcludesTopicsByWords)
+{
+  const std::string topic = "/planning/planning_factors/safety_planner_normal";
+  EXPECT_FALSE(isExcluded(topic, ""));
+  EXPECT_FALSE(isExcluded(topic, " , ,"));
+  EXPECT_TRUE(isExcluded(topic, "safety_planner"));
+  EXPECT_TRUE(isExcluded(topic, "validator, safety_planner"));
+  EXPECT_TRUE(isExcluded(topic, "  normal  "));
+  EXPECT_FALSE(isExcluded(topic, "validator,cautious"));
+  EXPECT_FALSE(isExcluded("/planning/planning_factors/diffusion_planner", "safety_planner"));
 }

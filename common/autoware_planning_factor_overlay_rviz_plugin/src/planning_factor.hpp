@@ -15,8 +15,7 @@
 #ifndef PLANNING_FACTOR_HPP_
 #define PLANNING_FACTOR_HPP_
 
-#include <autoware_adapi_v1_msgs/msg/steering_factor_array.hpp>
-#include <autoware_adapi_v1_msgs/msg/velocity_factor_array.hpp>
+#include <autoware_internal_planning_msgs/msg/planning_factor_array.hpp>
 
 #include <string>
 #include <vector>
@@ -24,24 +23,27 @@
 namespace autoware::planning_factor_overlay_rviz_plugin
 {
 
-/// @brief Something ahead that the planner stops, slows down or steers for.
+/// @brief Something ahead that a planning module stops, slows down or steers for.
 struct Factor
 {
   enum class Kind {
     /// The vehicle stops or slows down at a point.
     VELOCITY,
-    /// The vehicle steers along a section.
+    /// The vehicle shifts or turns along a section.
     STEERING,
   };
-  enum class Direction { NONE, LEFT, RIGHT, STRAIGHT };
+  enum class Direction { NONE, LEFT, RIGHT };
 
   Kind kind{Kind::VELOCITY};
-  /// What it is for, e.g. "traffic-signal". Empty if the planner does not say.
-  std::string behavior;
-  /// The vehicle has stopped for the factor, or it is steering for it. Otherwise it approaches it.
+  /// Planning module that reports the factor, e.g. "obstacle_stop".
+  std::string module;
+  /// What the module does, in words: "stop", "slow down", "shift" or "turn".
+  std::string action;
+  /// A velocity factor is a stop, and not only a slow down. A steering factor is one whose
+  /// section the vehicle is in. Such a factor is drawn stronger.
   bool is_active{false};
   /// Distance from the vehicle to the factor [m]. For a steering factor it is where the section
-  /// begins. Not finite if the planner does not give it.
+  /// begins. Not finite if the module does not give it.
   double distance{0.0};
   /// Distance to where the section of a steering factor ends [m]. That of a velocity factor is
   /// its distance.
@@ -49,13 +51,33 @@ struct Factor
   /// Direction of a steering factor.
   Direction direction{Direction::NONE};
   std::string detail;
+  /// How many factors of the module say this. A module can report a factor more than once, e.g.
+  /// once for each trajectory that it checks.
+  int count{1};
 };
 
-/// @brief Returns the factors of both messages, the nearest first. Factors without a distance
-/// come last. A message that is nullptr has no factors, e.g. one that has not been received.
-std::vector<Factor> mergeFactors(
-  const autoware_adapi_v1_msgs::msg::VelocityFactorArray * velocity_factors,
-  const autoware_adapi_v1_msgs::msg::SteeringFactorArray * steering_factors);
+/// @brief Latest factors of a planning module.
+struct ModuleFactors
+{
+  /// Name of the module from its topic. It names the factors that do not name their module.
+  std::string name;
+  /// A nullptr is a module without a message.
+  autoware_internal_planning_msgs::msg::PlanningFactorArray::ConstSharedPtr message;
+};
+
+/// @brief Returns the factors of the modules, the nearest first. Factors without a distance come
+/// last. Factors that say nothing are left out, i.e. those whose behavior is none or not known.
+/// Factors that would be listed alike are counted as one.
+std::vector<Factor> mergeFactors(const std::vector<ModuleFactors> & modules);
+
+/// @brief Name of a planning module for the list, from its topic, e.g.
+/// `/planning/planning_factors/modifier_obstacle_stop` is `modifier_obstacle_stop`.
+std::string moduleName(const std::string & topic);
+
+/// @brief Whether a topic is left out: its name contains one of the comma separated words of
+/// `exclude`, e.g. `safety_planner, validator`. Spaces around the words are ignored, and an empty
+/// `exclude` leaves nothing out.
+bool isExcluded(const std::string & topic, const std::string & exclude);
 
 }  // namespace autoware::planning_factor_overlay_rviz_plugin
 

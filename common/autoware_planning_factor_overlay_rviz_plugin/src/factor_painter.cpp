@@ -108,13 +108,6 @@ void drawArrow(
       painter.drawLine(tip, QPointF(tip.x() - sign * head, tip.y() + head));
       break;
     }
-    case Factor::Direction::STRAIGHT: {
-      const QPointF tip(center.x(), center.y() - half);
-      painter.drawLine(QPointF(center.x(), center.y() + half), tip);
-      painter.drawLine(tip, QPointF(tip.x() - head, tip.y() + head));
-      painter.drawLine(tip, QPointF(tip.x() + head, tip.y() + head));
-      break;
-    }
     case Factor::Direction::NONE:
     default:
       painter.setBrush(color);
@@ -125,7 +118,7 @@ void drawArrow(
 }
 
 /// @brief Draws the symbol of a factor into `box`: a square for a stop, a triangle that points
-/// down for a point that the vehicle approaches, and an arrow for a steering factor.
+/// down for a slow down, and an arrow for a steering factor.
 void drawSymbol(QPainter & painter, const QRectF & box, const Factor & factor, const QColor & color)
 {
   if (factor.kind == Factor::Kind::STEERING) {
@@ -232,14 +225,6 @@ void drawStrip(
   }
 }
 
-QString statusText(const Factor & factor)
-{
-  if (factor.kind == Factor::Kind::STEERING) {
-    return factor.is_active ? QStringLiteral("turning") : QStringLiteral("approaching");
-  }
-  return factor.is_active ? QStringLiteral("stopped") : QStringLiteral("approaching");
-}
-
 void drawList(
   QPainter & painter, const std::vector<Factor> & factors, const FactorOverlayStyle & style,
   const Layout & layout)
@@ -272,7 +257,8 @@ void drawList(
       layout.icon_size);
     drawSymbol(painter, icon, factor, color);
 
-    // From the right: the distance, the status, and the behavior in the room that is left.
+    // From the right: the distance and the action. The module is in the room that is left, and
+    // its detail in what the module leaves.
     painter.setFont(layout.bold_font);
     const QString distance = distanceText(factor);
     const double distance_width = QFontMetricsF(layout.bold_font).horizontalAdvance(distance);
@@ -280,7 +266,7 @@ void drawList(
     painter.drawText(rect, Qt::AlignRight | Qt::AlignVCenter, distance);
 
     painter.setFont(layout.small_font);
-    const QString status = statusText(factor);
+    const QString status = QString::fromStdString(factor.action);
     const double status_width = QFontMetricsF(layout.small_font).horizontalAdvance(status);
     const double status_right = rect.right() - distance_width - layout.gap;
     painter.setPen(dim);
@@ -292,12 +278,30 @@ void drawList(
     const double text_left = icon.right() + layout.gap;
     const double text_width = status_right - status_width - layout.gap - text_left;
     if (text_width > 0.0) {
-      const QString behavior = factor.behavior.empty() ? QStringLiteral("unknown")
-                                                       : QString::fromStdString(factor.behavior);
+      QString module =
+        factor.module.empty() ? QStringLiteral("unknown") : QString::fromStdString(factor.module);
+      if (factor.count > 1) {
+        module += QStringLiteral(" ×%1").arg(factor.count);
+      }
+      const QFontMetricsF label_metrics(layout.label_font);
       painter.setPen(QColor(255, 255, 255, 230));
       painter.drawText(
         QRectF(text_left, rect.top(), text_width, rect.height()), Qt::AlignLeft | Qt::AlignVCenter,
-        QFontMetricsF(layout.label_font).elidedText(behavior, Qt::ElideRight, text_width));
+        label_metrics.elidedText(module, Qt::ElideRight, text_width));
+
+      const double detail_left = text_left + label_metrics.horizontalAdvance(module) + layout.gap;
+      const double detail_width = text_left + text_width - detail_left;
+      const QFontMetricsF small_metrics(layout.small_font);
+      // A detail of which only the ellipsis fits says nothing.
+      if (!factor.detail.empty() && detail_width > small_metrics.horizontalAdvance("abc…")) {
+        painter.setFont(layout.small_font);
+        painter.setPen(dim);
+        painter.drawText(
+          QRectF(detail_left, rect.top(), detail_width, rect.height()),
+          Qt::AlignLeft | Qt::AlignVCenter,
+          small_metrics.elidedText(
+            QString::fromStdString(factor.detail), Qt::ElideRight, detail_width));
+      }
     }
   }
   if (shown < count && layout.rows > 0) {
@@ -315,7 +319,7 @@ QColor factorColor(const Factor & factor)
   if (factor.kind == Factor::Kind::STEERING) {
     return factor_colors::steering;
   }
-  return factor.is_active ? factor_colors::stopped : factor_colors::approaching;
+  return factor.is_active ? factor_colors::stop : factor_colors::slow_down;
 }
 
 QString distanceText(const Factor & factor)

@@ -31,11 +31,11 @@ namespace autoware::planning_factor_overlay_rviz_plugin
 /// @brief Colors of the factors. They stay visible on the dark backdrop.
 namespace factor_colors
 {
-/// The vehicle has stopped for a velocity factor.
-const QColor stopped(239, 83, 80);
-/// The vehicle approaches a velocity factor.
-const QColor approaching(255, 213, 79);
-/// A steering factor.
+/// A point at which the vehicle stops.
+const QColor stop(239, 83, 80);
+/// A point at which the vehicle slows down.
+const QColor slow_down(255, 213, 79);
+/// A section along which the vehicle shifts or turns.
 const QColor steering(79, 195, 247);
 }  // namespace factor_colors
 
