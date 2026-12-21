@@ -61,6 +61,13 @@ PlanningFactorOverlayDisplay::PlanningFactorOverlayDisplay()
     "them is not read, e.g. safety_planner, validator. Empty to read every module.",
     this, SLOT(updateTopics()), this);
 
+  max_distance_property_ = new FloatProperty(
+    "Max Distance", 100.0,
+    "Factors that are farther than this are left out [m], e.g. the stop at the end of the "
+    "trajectory of a planner. 0 to show the factors at any distance.",
+    this, SLOT(requestRepaint()), this);
+  max_distance_property_->setMin(0.0);
+
   anchor_property_ = new EnumProperty(
     "Anchor", "Top Left", "Corner of the 3D view the overlay is attached to.", this,
     SLOT(updateOverlayGeometry()), this);
@@ -86,8 +93,8 @@ PlanningFactorOverlayDisplay::PlanningFactorOverlayDisplay()
 
   range_property_ = new FloatProperty(
     "Range", 100.0,
-    "Distance ahead of the vehicle that the strip shows [m]. A factor beyond it is drawn at the "
-    "end of the strip, fainter.",
+    "Distance ahead of the vehicle that the strip shows [m]. A factor beyond it, which is shown "
+    "only if the Max Distance is longer, is drawn at the end of the strip, fainter.",
     this, SLOT(requestRepaint()), this);
   range_property_->setMin(1.0);
 
@@ -318,7 +325,8 @@ void PlanningFactorOverlayDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
   }
   needs_repaint_ = false;
 
-  const auto factors = mergeFactors(modules);
+  auto factors = mergeFactors(modules);
+  removeFarFactors(factors, max_distance_property_->getFloat());
 
   // The painter must be destroyed before the pixel buffer is unlocked, hence this order.
   rviz_2d_overlay_plugins::ScopedPixelBuffer buffer = overlay_->getBuffer();

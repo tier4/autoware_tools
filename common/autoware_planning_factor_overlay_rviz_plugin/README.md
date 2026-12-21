@@ -19,7 +19,7 @@ The **strip** is the road ahead, from the vehicle at its left end to the **Range
 | Yellow triangle on a pin | Where a module makes the vehicle slow down                                                                                                |
 | Blue section with arrow  | Where a module shifts or turns the vehicle, from the beginning to the end, with the direction. It is brighter while the vehicle is in it. |
 
-- A factor beyond the range is drawn at the end of the strip, fainter.
+- A factor beyond the range is drawn at the end of the strip, fainter. There is one only if the Max Distance is longer than the range.
 - A factor behind the vehicle, and the beginning of a section that the vehicle is in, are drawn at the vehicle.
 
 The **list** has the nearest factors, the nearest first, each with its symbol, its module (e.g. `obstacle_stop`), what the module does (`stop`, `slow down`, `shift` or `turn`) and its distance. A shift or a turn has the distances to the beginning and to the end of its section.
@@ -36,18 +36,27 @@ Every planning module publishes its factors on a topic of its own, e.g. `/planni
 
 All modules are shown, including a planner whose trajectory is not the one that is driven. **Exclude** leaves out the modules whose topic contains one of its words, e.g. `safety_planner, validator`.
 
+## Which factors are shown
+
+Factors that are farther than the **Max Distance** are left out, by default those beyond 100 m. A planner reports for example the stop at the end of its trajectory all the time, 200 m ahead, which would fill the list without saying much.
+
+- A shift or a turn is as far as the beginning of its section.
+- A factor without a distance is shown.
+- `0` shows the factors at any distance. One beyond the **Range** of the strip is then drawn at the end of the strip, fainter.
+
 ## Properties
 
-| Property                   | Description                                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------------------- |
-| Topic Prefix               | The topics of planning factors that begin with this are read.                                |
-| Exclude                    | Words separated by commas. A topic that contains one of them is not read. Empty to read all. |
-| Anchor, Offset X, Offset Y | Corner of the 3D view the overlay is attached to, and the distance from it.                  |
-| Width                      | Width of the overlay in pixels. The strip spans it.                                          |
-| Range                      | Distance ahead of the vehicle that the strip shows in meters.                                |
-| Rows                       | Rows of the list. `0` shows only the strip.                                                  |
-| Font Size                  | Size of the text in pixels. The strip and the rows follow it.                                |
-| Background Alpha           | Opacity of the backdrop. `0` leaves only the strip and the list.                             |
+| Property                   | Description                                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Topic Prefix               | The topics of planning factors that begin with this are read.                                                      |
+| Exclude                    | Words separated by commas. A topic that contains one of them is not read. Empty to read all.                       |
+| Max Distance               | Factors that are farther than this in meters are left out. `0` to show the factors at any distance. Default `100`. |
+| Anchor, Offset X, Offset Y | Corner of the 3D view the overlay is attached to, and the distance from it.                                        |
+| Width                      | Width of the overlay in pixels. The strip spans it.                                                                |
+| Range                      | Distance ahead of the vehicle that the strip shows in meters.                                                      |
+| Rows                       | Rows of the list. `0` shows only the strip.                                                                        |
+| Font Size                  | Size of the text in pixels. The strip and the rows follow it.                                                      |
+| Background Alpha           | Opacity of the backdrop. `0` leaves only the strip and the list.                                                   |
 
 ## Limitations
 

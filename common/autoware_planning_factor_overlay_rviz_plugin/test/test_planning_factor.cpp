@@ -29,6 +29,7 @@ using autoware::planning_factor_overlay_rviz_plugin::isExcluded;
 using autoware::planning_factor_overlay_rviz_plugin::mergeFactors;
 using autoware::planning_factor_overlay_rviz_plugin::ModuleFactors;
 using autoware::planning_factor_overlay_rviz_plugin::moduleName;
+using autoware::planning_factor_overlay_rviz_plugin::removeFarFactors;
 using autoware_internal_planning_msgs::msg::PlanningFactor;
 using autoware_internal_planning_msgs::msg::PlanningFactorArray;
 
@@ -207,6 +208,44 @@ TEST(PlanningFactor, NamesFactorByTopicIfItHasNoModule)
   ASSERT_EQ(factors.size(), 2U);
   EXPECT_EQ(factors[0].module, "obstacle_stop");
   EXPECT_EQ(factors[1].module, "named");
+}
+
+TEST(PlanningFactor, RemovesFactorsFartherThanMaxDistance)
+{
+  const auto all = mergeFactors({message(
+    {planningFactor("near", PlanningFactor::STOP, {8.0F}),
+     planningFactor("at_max", PlanningFactor::STOP, {100.0F}),
+     planningFactor("far", PlanningFactor::STOP, {199.8F}),
+     // A section is as far as its beginning.
+     planningFactor("section_into_far", PlanningFactor::SHIFT_LEFT, {90.0F, 150.0F}),
+     planningFactor("far_section", PlanningFactor::SHIFT_LEFT, {120.0F, 150.0F}),
+     planningFactor("behind", PlanningFactor::TURN_LEFT, {-300.0F, 5.0F}),
+     planningFactor("without_point", PlanningFactor::STOP, {})})});
+  ASSERT_EQ(all.size(), 7U);
+
+  auto factors = all;
+  removeFarFactors(factors, 100.0);
+  ASSERT_EQ(factors.size(), 5U);
+  // The order stays.
+  EXPECT_EQ(factors[0].module, "behind");
+  EXPECT_EQ(factors[1].module, "near");
+  EXPECT_EQ(factors[2].module, "section_into_far");
+  EXPECT_EQ(factors[3].module, "at_max");
+  // The distance of this one is not known, so it cannot be said to be far.
+  EXPECT_EQ(factors[4].module, "without_point");
+
+  factors = all;
+  removeFarFactors(factors, 5.0);
+  ASSERT_EQ(factors.size(), 2U);
+  EXPECT_EQ(factors[0].module, "behind");
+  EXPECT_EQ(factors[1].module, "without_point");
+
+  // Without a maximum all stay.
+  factors = all;
+  removeFarFactors(factors, 0.0);
+  EXPECT_EQ(factors.size(), 7U);
+  removeFarFactors(factors, -1.0);
+  EXPECT_EQ(factors.size(), 7U);
 }
 
 TEST(PlanningFactor, NamesModuleFromItsTopic)

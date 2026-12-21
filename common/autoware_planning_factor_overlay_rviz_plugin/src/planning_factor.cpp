@@ -136,6 +136,20 @@ std::vector<Factor> mergeFactors(const std::vector<ModuleFactors> & modules)
   return factors;
 }
 
+void removeFarFactors(std::vector<Factor> & factors, const double max_distance)
+{
+  if (!(max_distance > 0.0)) {
+    return;
+  }
+  factors.erase(
+    std::remove_if(
+      factors.begin(), factors.end(),
+      [max_distance](const Factor & factor) {
+        return std::isfinite(factor.distance) && factor.distance > max_distance;
+      }),
+    factors.end());
+}
+
 std::string moduleName(const std::string & topic)
 {
   const auto slash = topic.find_last_of('/');

@@ -70,6 +70,11 @@ struct ModuleFactors
 /// Factors that would be listed alike are counted as one.
 std::vector<Factor> mergeFactors(const std::vector<ModuleFactors> & modules);
 
+/// @brief Removes the factors that are farther than `max_distance` [m]. A steering factor is as
+/// far as the beginning of its section. A factor without a distance stays, and a `max_distance`
+/// that is not positive removes nothing.
+void removeFarFactors(std::vector<Factor> & factors, double max_distance);
+
 /// @brief Name of a planning module for the list, from its topic, e.g.
 /// `/planning/planning_factors/modifier_obstacle_stop` is `modifier_obstacle_stop`.
 std::string moduleName(const std::string & topic);
